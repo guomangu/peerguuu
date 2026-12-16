@@ -2,9 +2,9 @@
 
 ## État du dépôt et objectif
 
-Le dépôt contient aujourd’hui le lanceur Peergos, son provisionneur et des applications communautaires récupérées à part. Il ne contient pas encore de galerie, de lecteur ou de catalogue GUUU. VLC.js est une application communautaire distincte; GUUU Media Center ne doit pas en dépendre. La source suivie du nouveau paquet sera `apps/guuu-media-center/`, avec `assets/index.html` comme point d’entrée et `peergos-app.json` comme manifeste. Le provisionneur la copiera vers `community-apps/`, dossier ignoré par Git et monté en lecture seule dans le conteneur.
+Le dépôt gère l’installation Peergos et le provisionnement du seul paquet dont GUUU possède le code : `apps/guuu-media-center/`. Ne pas intégrer, redistribuer ni dépendre d’applications communautaires amont. Le staging local généré et ignoré par Git est `peergos-apps/`; le conteneur le monte en lecture seule au chemin Peergos attendu `/opt/peergos/community-apps`. Ce chemin interne ne désigne pas le répertoire source local. La source du paquet contient `assets/index.html` comme point d’entrée et `peergos-app.json` comme manifeste.
 
-L’application sert d’interface privée au Drive Peergos. Elle n’héberge ni ne copie les originaux. Les données de bibliothèque et les métadonnées sont lues dans les racines approuvées; préférences et progressions sont écrites dans l’espace privé de l’application.
+L’application sert d’interface privée au Drive Peergos. Elle n’héberge ni ne copie les originaux. Les données de bibliothèque et les métadonnées sont lues dans les racines approuvées; préférences et progressions sont écrites dans l’espace privé de l’application. Le provisionneur ne met en place et à jour que ce paquet GUUU; le nettoyage d’applications déjà présentes dans le compte est une opération séparée et explicite.
 
 ## Contrat Peergos à employer
 
@@ -57,6 +57,12 @@ La liste `audioTracks` est limitée à certains navigateurs; détecter sa prése
 - Garder les tâches de métadonnées à deux analyses simultanées au plus; annuler celles hors contexte et borner le cache. Traiter les erreurs de listing comme « Partiel », pas comme zéro.
 - Des données descriptives externes ne donnent jamais un droit d’accès aux octets d’un média. Les API d’enrichissement sont appelées par l’outil local facultatif, jamais par l’application Peergos.
 
+## Retrait ponctuel des applications tierces
+
+Le retrait n’est ni une étape du démarrage du service, ni une action de `provision_apps.py`. Un utilitaire séparé, `remove_third_party_apps.py`, doit présenter par défaut un aperçu sans supprimer. Son périmètre est limité aux sous-répertoires d’application non vides sous `/{username}/.apps`, avec l’ID explicitement configuré pour chaque paquet issu d’une source locale GUUU exclu de la liste de retrait. Les répertoires vides et les chemins frères hors `.apps` ne sont pas ciblés. Les applications intégrées à Peergos hors de `.apps` restent intactes.
+
+Une suppression n’est possible qu’après un `--apply` explicite et une revue de l’inventaire par le coordinateur. L’utilitaire ne doit jamais être appelé par le provisionneur ou par `start.sh`. Cette architecture décrit le garde-fou prévu; elle ne constitue pas un inventaire réel ni une preuve de retrait. Pour ce jalon, aucun compte, service Peergos ou déploiement n’a été utilisé.
+
 ## Fonctions derrière des jalons/portes
 
 - **Socle** — galerie, fiche et lecture directe. Pas de bibliothèque HLS chargée lors d’une lecture originale.
@@ -68,8 +74,9 @@ La liste `audioTracks` est limitée à certains navigateurs; détecter sa prése
 
 | Fonction existante | Code constaté | Décision | Preuve à fournir |
 |---|---|---|---|
-| Installation serveur et montage des apps | `peerguuu.py`, notamment `container_command()` et le volume `community-apps:/opt/peergos/community-apps:ro` | Garder l’instance et le volume de données; déposer le paquet dans le montage applicatif | Installation dans une instance Peergos de test, aucune écriture de compte en production |
-| Import des apps de communauté | `provision_apps.py`, `APP_FOLDERS`, helpers d’import et correctifs versionnés | Ajouter la source locale au même circuit de provisionnement sans toucher aux données privées de l’app | Tests de préparation/idempotence et d’upgrade; inspection de la liste des fichiers copiés |
+| Installation serveur et montage des apps | `peerguuu.py`, notamment `container_command()`; source locale `apps/guuu-media-center/`, staging généré `peergos-apps/`, point de montage conteneur `/opt/peergos/community-apps:ro` | Posséder et distribuer le seul paquet GUUU; laisser les applications intégrées de Peergos hors de ce montage inchangées | Test de préparation dans un arbre temporaire et installation sur Peergos de test, sans écriture sur le compte réel |
+| Import du paquet GUUU | `provision_apps.py`, miroir des assets locaux et import sous `/{username}/.apps/guuumediacenter` | Le provisionneur n’installe/actualise que le paquet local; conserver son dossier privé `data/` et exclure du staging fichiers cachés, liens et contenus hors du manifeste/assets | Tests de staging/idempotence et upgrade; inspection des chemins importés |
+| Retrait ponctuel d’autres apps | Utilitaire séparé `remove_third_party_apps.py`, aperçu par défaut; non lancé par le provisionneur | `--apply` après revue seulement; viser les dossiers non vides sous `/{username}/.apps` sauf IDs de sources locales; ne pas toucher aux apps intégrées hors `.apps` | Tests simulés d’inventaire, périmètre et mode aperçu; aucun accès compte/service dans ce jalon |
 | Lecteur vidéo/audio GUUU | Aucun | Créer une interface qui utilise l’élément média natif sur une racine accordée | Test Peergos de plages, recherche temporelle et reprise comparé au Drive |
 | Métadonnées et progression GUUU | Aucun; les contrats d’autres modules tels que `watch-progress.json` sont mentionnés au cahier mais pas implémentés ici | Ajouter un schéma versionné; préserver les propriétés inconnues des anciens JSON | Fixtures legacy/v2 et conflit ETag sur deux appareils |
 | APIs Peergos de dossier, fichiers, grants, app-data | Documentées mais non appelées par le code actuel | Utiliser uniquement les routes same-origin `peergos-api` ci-dessus | Valider méthodes, réponses, encodage, ETag, révocation sur le build v1.46.0 |
