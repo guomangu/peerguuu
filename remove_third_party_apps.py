@@ -7,7 +7,7 @@ import argparse
 import re
 import sys
 from dataclasses import dataclass
-from typing import Protocol, Sequence
+from typing import Callable, Protocol, Sequence
 
 from peerguuu import SetupError, read_env, required
 from provision_apps import (
@@ -156,8 +156,10 @@ def apply_third_party_app_removal(
     client: RemovalClient,
     username: str,
     app_ids: Sequence[str],
+    *,
+    session_factory: Callable[[], RemovalClient],
 ) -> list[str]:
-    """Delete only the exact, freshly revalidated preview batch and verify each removal."""
+    """Delete a fresh preview batch, reconnect after each rm, then verify its absence."""
     root = apps_root(username)
     selected = list(app_ids)
     if any(not isinstance(app_id, str) or not SAFE_APP_ID.fullmatch(app_id) for app_id in selected):
@@ -171,16 +173,30 @@ def apply_third_party_app_removal(
     if selected != fresh:
         raise RemovalError("L'inventaire a changé depuis l'aperçu; relancez une prévisualisation.")
 
+    current_client = client
     removed: list[str] = []
-    for app_id in selected:
-        path = f"{root}/{app_id}"
-        client.remove_directory_recursively(path)
-        current_entries = client.list_directory(root)
-        if current_entries is None or any(entry.name == app_id for entry in current_entries):
-            raise RemovalError(f"La suppression de {app_id} n'a pas été confirmée par un nouvel `ls`.")
-        removed.append(app_id)
-        print(f"Supprimé et vérifié: {app_id}", flush=True)
-    return removed
+    try:
+        for app_id in selected:
+            path = f"{root}/{app_id}"
+            current_client.remove_directory_recursively(path)
+            close = getattr(current_client, "close", None)
+            if callable(close):
+                close()
+            try:
+                current_client = session_factory()
+            except Exception as exc:
+                raise RemovalError("Impossible de rouvrir la session Peergos pour vérifier le nettoyage.") from exc
+
+            current_entries = current_client.list_directory(root)
+            if current_entries is None or any(entry.name == app_id for entry in current_entries):
+                raise RemovalError(f"La suppression de {app_id} n'a pas été confirmée par un `ls` sur une session fraîche.")
+            removed.append(app_id)
+            print(f"Supprimé et vérifié: {app_id}", flush=True)
+        return removed
+    finally:
+        close = getattr(current_client, "close", None)
+        if callable(close):
+            close()
 
 
 class PeergosCliRemovalClient:
@@ -188,6 +204,9 @@ class PeergosCliRemovalClient:
 
     def __init__(self, child: PtyProcess):
         self.child = child
+
+    def close(self) -> None:
+        self.child.close()
 
     def list_directory(self, path: str) -> list[RemoteEntry] | None:
         if not path.startswith("/") or any(not SAFE_APP_ID.fullmatch(part) and part != ".apps" for part in path.split("/")[1:]):
@@ -213,9 +232,14 @@ class PeergosCliRemovalClient:
         if outcome != 0 or match.group(1) != path:
             raise RemovalError("Peergos n'a pas confirmé un dossier récursif; suppression interrompue.")
         self.child.sendline("y")
-        output += self.child.expect(PROMPT, timeout=120)
-        if f"Deleted {path}" not in output:
-            raise RemovalError("Peergos n'a pas confirmé la suppression du dossier.")
+        try:
+            self.child.expect(PROMPT, timeout=120)
+        except ProvisionError:
+            # Some Peergos CLI builds close the session after rm. A fresh ls in
+            # apply_third_party_app_removal() is the authority on the result.
+            if self.child.closed:
+                return
+            raise
 
 
 def run_cleanup(
@@ -224,6 +248,7 @@ def run_cleanup(
     *,
     apply: bool,
     input_fn=input,
+    session_factory: Callable[[], RemovalClient] | None = None,
 ) -> int:
     targets = preview_third_party_app_removal(client, username)
     print("Dossiers non possédés et non vides trouvés sous .apps:", flush=True)
@@ -239,7 +264,14 @@ def run_cleanup(
     if confirmation != "DELETE":
         print("Confirmation absente; aucune suppression exécutée.", flush=True)
         return 0
-    removed = apply_third_party_app_removal(client, username, targets)
+    if session_factory is None:
+        raise RemovalError("La suppression exige une factory de session Peergos injectable.")
+    removed = apply_third_party_app_removal(
+        client,
+        username,
+        targets,
+        session_factory=session_factory,
+    )
     print(f"Suppression vérifiée: {len(removed)} dossier(s).", flush=True)
     return 0
 
@@ -248,6 +280,7 @@ def main(
     argv: Sequence[str] | None = None,
     *,
     client_factory=None,
+    session_factory: Callable[[], RemovalClient] | None = None,
     env_reader=None,
     login_fn=None,
     input_fn=None,
@@ -262,17 +295,26 @@ def main(
     try:
         values = (env_reader or read_env)()
         username = required(values, "PEERGOS_ADMIN_USERNAME")
-        child = (login_fn or login)(values)
+        if session_factory is None:
+            open_login = login_fn or login
+            make_client = client_factory or PeergosCliRemovalClient
+
+            def session_factory() -> RemovalClient:
+                return make_client(open_login(values))
+
+        client = session_factory()
         try:
-            client = (client_factory or PeergosCliRemovalClient)(child)
             return run_cleanup(
                 client,
                 username,
                 apply=args.apply,
                 input_fn=input_fn or input,
+                session_factory=session_factory,
             )
         finally:
-            child.close()
+            close = getattr(client, "close", None)
+            if callable(close):
+                close()
     except (SetupError, ProvisionError, RemovalError, OSError) as exc:
         print(f"Nettoyage Peergos interrompu: {exc}", file=sys.stderr, flush=True)
         return 1
