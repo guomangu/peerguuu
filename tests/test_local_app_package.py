@@ -19,6 +19,7 @@ from provision_apps import (  # noqa: E402
     local_app_manifest,
     local_app_package_files,
     prepare_local_app_sources,
+    sync_local_app,
 )
 
 
@@ -51,6 +52,54 @@ class LocalAppPackageTests(unittest.TestCase):
             ),
             encoding="utf-8",
         )
+
+    def fake_run_command(self, client: "FakePeergosCLI", command: str, timeout: int = 1800) -> str:
+        client.commands.append(command)
+        if command.startswith("cat "):
+            return json.dumps({"version": client.remote_version})
+        if command.startswith("ls "):
+            return "assets"
+        if command.startswith("mkdir "):
+            return "created"
+        if command.startswith("put "):
+            client.uploads.append(command)
+            if command.endswith("/peergos-app.json"):
+                client.remote_version = "1.2.0"
+            return "Successfully uploaded"
+        self.fail(f"Unexpected fake Peergos CLI command: {command}")
+
+    def test_sync_uploads_assets_then_manifest_without_app_data(self) -> None:
+        (self.app_dir / "assets" / "app.js").write_text("// app", encoding="utf-8")
+        data_dir = self.app_dir / "data"
+        data_dir.mkdir()
+        (data_dir / "progress.json").write_text("{\"position\": 7}", encoding="utf-8")
+        client = FakePeergosCLI(remote_version="1.1.0")
+
+        with patch("provision_apps.run_command", side_effect=self.fake_run_command):
+            sync_local_app(client, self.app_dir, "guuu-media-center", "/test/.apps/guuumediacenter")
+
+        targets = [command.rsplit(" ", 1)[-1] for command in client.uploads]
+        self.assertEqual(
+            targets,
+            [
+                "/test/.apps/guuumediacenter/assets/app.js",
+                "/test/.apps/guuumediacenter/assets/index.html",
+                "/test/.apps/guuumediacenter/peergos-app.json",
+            ],
+        )
+        self.assertTrue(client.uploads[-1].endswith("/peergos-app.json"))
+        self.assertEqual(client.remote_version, "1.2.0")
+        self.assertFalse(any("data/" in command for command in client.commands))
+
+    def test_sync_skips_all_writes_when_remote_version_matches(self) -> None:
+        client = FakePeergosCLI(remote_version="1.2.0")
+
+        with patch("provision_apps.run_command", side_effect=self.fake_run_command):
+            sync_local_app(client, self.app_dir, "guuu-media-center", "/test/.apps/guuumediacenter")
+
+        self.assertEqual(client.uploads, [])
+        self.assertEqual(len(client.commands), 1)
+        self.assertTrue(client.commands[0].startswith("cat "))
 
     def test_manifest_checks_expected_identity_semver_and_launchability(self) -> None:
         self.assertEqual(local_app_manifest("guuu-media-center", self.app_dir), ("guuumediacenter", "1.2.0"))
@@ -107,6 +156,13 @@ class LocalAppPackageTests(unittest.TestCase):
         import_path = root / "community-apps" / "import" / "guuumediacenter"
         self.assertTrue(import_path.is_symlink())
         self.assertEqual(import_path.resolve(), (root / "community-apps" / "guuu-media-center").resolve())
+
+
+class FakePeergosCLI:
+    def __init__(self, *, remote_version: str) -> None:
+        self.remote_version = remote_version
+        self.commands: list[str] = []
+        self.uploads: list[str] = []
 
 
 if __name__ == "__main__":
