@@ -118,15 +118,18 @@
     throw clientError(codeByStatus[response.status] || "http_error", response.status);
   }
 
-  async function getJson(path) {
-    const response = await getGetResponse(path, "application/json");
+  async function getJson(path, signal) {
+    const response = await getGetResponse(path, "application/json", signal);
     if (!response.ok) {
       throwHttpError(response);
     }
 
     try {
       return await response.json();
-    } catch (_error) {
+    } catch (error) {
+      if (error && error.name === "AbortError") {
+        throw clientError("aborted");
+      }
       throw clientError("invalid_response");
     }
   }
@@ -321,8 +324,8 @@
     return normalizeGrants(await getJson(PERSISTENT_FOLDERS_URL));
   }
 
-  async function listFolder(grantId, pathSegments) {
-    const listing = await getJson(folderUrl(grantId, pathSegments, false));
+  async function listFolder(grantId, pathSegments, signal) {
+    const listing = await getJson(folderUrl(grantId, pathSegments, false), signal);
     if (!isRecord(listing)) throw clientError("invalid_response");
     const files = normalizeNameList(listing.files);
     const subFolders = normalizeNameList(listing.subFolders);
