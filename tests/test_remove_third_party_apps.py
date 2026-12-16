@@ -21,6 +21,7 @@ from provision_apps import LOCAL_APP_SOURCES  # noqa: E402
 from remove_third_party_apps import (  # noqa: E402
     RemoteEntry,
     RemovalError,
+    PeergosCliRemovalClient,
     apply_third_party_app_removal,
     inventory_removable_app_dirs,
     main as removal_main,
@@ -104,6 +105,37 @@ class FakeChildProcess:
 
 def build_client(app_ids: list[str] | None = None) -> FakeRemovalClient:
     return FakeRemovalClient("test-user", app_ids)
+
+
+def build_actual_cli_listing(
+    *,
+    extra_rows: tuple[str, ...] = (),
+    echo: str = "ls -l /peerguuu/.apps",
+    prompt: str | None = None,
+) -> str:
+    """Recreate the raw terminal envelope observed around `ls -l .apps`."""
+    terminal_prefix = (
+        "\x1b[?1l\x1b>\x1b[?1000l\x1b[?1002l\x1b[?1003l"
+        "\x1b[?1005l\x1b[?1006l\x1b[?1015l\x1b[?1016l\x1b[?2004l"
+    )
+    if prompt is None:
+        prompt = (
+            "\x1b[?1h\x1b=\x1b[?2004h\x1b[31;40mpeerguuu"
+            "\x1b[39m@\x1b[32mhttp://127.0.0.1:8000\x1b[0m"
+        )
+    listing_rows = [
+        f"drw          -  2026-12-16 02:52  {app_id}/"
+        for app_id in EXPECTED_INSTALLED_THIRD_PARTY_IDS
+    ]
+    listing_rows.extend(extra_rows)
+    return (
+        echo
+        + "\n"
+        + terminal_prefix
+        + "\n".join(listing_rows)
+        + "\n"
+        + prompt
+    )
 
 
 class ThirdPartyAppRemovalTests(unittest.TestCase):
@@ -278,6 +310,12 @@ class ThirdPartyAppRemovalTests(unittest.TestCase):
         login.assert_not_called()
         install_apps.assert_not_called()
 
+    def test_provisioner_local_source_set_contains_only_guuu(self) -> None:
+        self.assertEqual(
+            {source["app_id"] for source in LOCAL_APP_SOURCES.values()},
+            {"guuumediacenter"},
+        )
+
     def test_cli_parser_rejects_extra_confirmation_flags_as_invalid_arguments(self) -> None:
         with self.assertRaises(SystemExit):
             removal_main(["--delete"])
@@ -299,6 +337,42 @@ class ThirdPartyAppRemovalTests(unittest.TestCase):
             parse_long_listing("drw  123456789  2026-12-16 08:15  bad.name/\n")
         with self.assertRaisesRegex(RemovalError, "Format `ls -l` Peergos inattendu"):
             parse_long_listing("unexpected output\n")
+
+    def test_real_cli_terminal_envelope_yields_exactly_the_19_app_ids(self) -> None:
+        child = FakeChildProcess()
+        client = PeergosCliRemovalClient(child)
+        raw_output = build_actual_cli_listing()
+
+        with patch("remove_third_party_apps.run_command", return_value=raw_output) as command:
+            entries = client.list_directory("/peerguuu/.apps")
+
+        command.assert_called_once_with(child, "ls -l /peerguuu/.apps", timeout=120)
+        self.assertEqual(
+            entries,
+            [RemoteEntry(app_id, True) for app_id in EXPECTED_INSTALLED_THIRD_PARTY_IDS],
+        )
+
+    def test_real_cli_terminal_envelope_still_rejects_an_unknown_listing_line(self) -> None:
+        client = PeergosCliRemovalClient(FakeChildProcess())
+        raw_output = build_actual_cli_listing(extra_rows=("unexpected listing row",))
+
+        with patch("remove_third_party_apps.run_command", return_value=raw_output):
+            with self.assertRaisesRegex(RemovalError, "Format `ls -l` Peergos inattendu"):
+                client.list_directory("/peerguuu/.apps")
+
+    def test_real_cli_terminal_envelope_rejects_an_unexpected_echo_or_prompt(self) -> None:
+        client = PeergosCliRemovalClient(FakeChildProcess())
+        invalid_envelopes = (
+            build_actual_cli_listing(echo="ls /peerguuu/.apps"),
+            build_actual_cli_listing(prompt="\x1b[31;40mother-user\x1b[0m"),
+        )
+
+        for raw_output in invalid_envelopes:
+            with self.subTest(raw_output=raw_output[:40]), patch(
+                "remove_third_party_apps.run_command", return_value=raw_output
+            ):
+                with self.assertRaises(RemovalError):
+                    client.list_directory("/peerguuu/.apps")
 
 
 if __name__ == "__main__":
