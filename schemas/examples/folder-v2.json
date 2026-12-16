@@ -1,0 +1,25 @@
+{
+  "schemaVersion": 2,
+  "target": {"kind": "folder", "name": "Voyages"},
+  "type": "collection",
+  "title": "Voyages",
+  "overview": "Une collection personnelle.",
+  "genres": ["Voyage"],
+  "aggregate": {
+    "scope": "direct",
+    "status": "partial",
+    "knownFiles": 240,
+    "analysedFiles": 228,
+    "folderCount": 3,
+    "videoCount": 42,
+    "photoCount": 186,
+    "audioCount": 12,
+    "video4kCount": 8,
+    "durationVideoSeconds": 154800,
+    "durationAudioSeconds": 12200,
+    "observedAt": "2026-12-16T12:00:00Z"
+  },
+  "sources": [
+    {"id": "curated-1", "provider": "manual", "fields": ["title", "overview", "genres"]}
+  ]
+}

@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:guuu:media-center:metadata:v1-legacy",
+  "title": "GUUU Media Center versionless legacy metadata",
+  "description": "Compatibility envelope for old metadata.json files. Validation only identifies a versionless object; legacy values are normalized conservatively by the importer.",
+  "type": "object",
+  "maxProperties": 1024,
+  "not": {"required": ["schemaVersion"]},
+  "properties": {
+    "type": {"type": "string", "maxLength": 120},
+    "title": {"type": "string", "maxLength": 500},
+    "originalTitle": {"type": "string", "maxLength": 500},
+    "year": {"type": ["integer", "string"]},
+    "overview": {"type": "string", "maxLength": 20000},
+    "genres": {"type": ["array", "string"]},
+    "rating": {"type": ["number", "string", "object"]},
+    "durationMinutes": {"type": ["number", "string"]},
+    "cast": {"type": ["array", "string", "object"]},
+    "videoFile": {"type": "string", "maxLength": 1024},
+    "subtitles": {"type": ["array", "string", "object"]}
+  },
+  "additionalProperties": true
+}

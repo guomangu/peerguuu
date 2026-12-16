@@ -1,0 +1,365 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:guuu:media-center:metadata:v2",
+  "title": "GUUU Media Center metadata v2",
+  "description": "Extensible metadata for exactly one Peergos file or folder. Importers enforce the 1 MiB document limit and user confirmation rules described in docs/data-contract.md.",
+  "type": "object",
+  "required": ["schemaVersion", "target", "type"],
+  "properties": {
+    "schemaVersion": {"const": 2},
+    "target": {"$ref": "#/$defs/target"},
+    "type": {
+      "enum": ["movie", "series", "episode", "album", "audio", "photo", "collection", "other"]
+    },
+    "title": {"$ref": "#/$defs/title"},
+    "originalTitle": {"$ref": "#/$defs/title"},
+    "year": {"type": "integer", "minimum": 1800, "maximum": 3000},
+    "overview": {"type": "string", "maxLength": 20000},
+    "genres": {"type": "array", "maxItems": 100, "items": {"type": "string", "maxLength": 100}},
+    "rating": {
+      "description": "Editorial rating, never a measurement of the private file.",
+      "oneOf": [
+        {"type": "number", "minimum": 0, "maximum": 10},
+        {"type": "string", "maxLength": 120},
+        {
+          "type": "object",
+          "properties": {
+            "value": {"type": "number", "minimum": 0, "maximum": 10},
+            "scale": {"type": "string", "maxLength": 40},
+            "sourceId": {"type": "string", "maxLength": 120}
+          },
+          "required": ["value"],
+          "additionalProperties": true
+        }
+      ]
+    },
+    "durationMinutes": {"type": "number", "minimum": 0, "maximum": 100000},
+    "cast": {
+      "description": "Retained for compatibility with existing metadata.json records.",
+      "oneOf": [
+        {"type": "string", "maxLength": 20000},
+        {"type": "array", "maxItems": 1000, "items": {"type": ["string", "object"]}}
+      ]
+    },
+    "videoFile": {"$ref": "#/$defs/safeBasename"},
+    "subtitles": {
+      "type": "array",
+      "maxItems": 100,
+      "items": {"$ref": "#/$defs/subtitle"}
+    },
+    "seriesTitle": {"$ref": "#/$defs/title"},
+    "seasonNumber": {"type": "integer", "minimum": 0, "maximum": 10000},
+    "episodeNumber": {"type": "integer", "minimum": 0, "maximum": 100000},
+    "albumTitle": {"$ref": "#/$defs/title"},
+    "discNumber": {"type": "integer", "minimum": 1, "maximum": 10000},
+    "trackNumber": {"type": "integer", "minimum": 1, "maximum": 100000},
+    "artist": {"$ref": "#/$defs/title"},
+    "embeddedTags": {"$ref": "#/$defs/embeddedTags"},
+    "technical": {"$ref": "#/$defs/technical"},
+    "aggregate": {"$ref": "#/$defs/aggregate"},
+    "credits": {
+      "type": "array",
+      "maxItems": 5000,
+      "items": {"$ref": "#/$defs/credit"}
+    },
+    "artwork": {"$ref": "#/$defs/artwork"},
+    "playback": {"$ref": "#/$defs/playback"},
+    "sources": {
+      "type": "array",
+      "maxItems": 100,
+      "items": {"$ref": "#/$defs/source"}
+    },
+    "lockedFields": {
+      "type": "array",
+      "maxItems": 100,
+      "uniqueItems": true,
+      "items": {"type": "string", "minLength": 1, "maxLength": 160}
+    },
+    "lockApproval": {"$ref": "#/$defs/lockApproval"},
+    "updatedAt": {"type": "string", "format": "date-time", "maxLength": 64}
+  },
+  "allOf": [
+    {
+      "if": {"properties": {"lockedFields": {"minItems": 1}}, "required": ["lockedFields"]},
+      "then": {"required": ["lockApproval"]}
+    }
+  ],
+  "additionalProperties": true,
+  "$defs": {
+    "title": {"type": "string", "minLength": 1, "maxLength": 500},
+    "safeBasename": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255,
+      "description": "A single visible filename segment; path, hidden segment, slash, backslash, and control characters are forbidden.",
+      "pattern": "^[^./\\\\\\u0000-\\u001F\\u007F][^/\\\\\\u0000-\\u001F\\u007F]*$"
+    },
+    "target": {
+      "type": "object",
+      "required": ["kind", "name"],
+      "properties": {
+        "kind": {"enum": ["file", "folder"]},
+        "name": {"$ref": "#/$defs/safeBasename"}
+      },
+      "additionalProperties": true
+    },
+    "subtitle": {
+      "type": "object",
+      "required": ["file"],
+      "properties": {
+        "file": {"$ref": "#/$defs/safeBasename"},
+        "lang": {"type": "string", "maxLength": 35, "pattern": "^[A-Za-z0-9-]+$"},
+        "label": {"type": "string", "maxLength": 160},
+        "role": {"enum": ["subtitles", "captions", "forced", "unknown"]},
+        "format": {"enum": ["vtt", "srt", "unknown"]},
+        "sourceId": {"type": "string", "maxLength": 120}
+      },
+      "additionalProperties": true
+    },
+    "embeddedTags": {
+      "type": "object",
+      "properties": {
+        "title": {"type": "string", "maxLength": 500},
+        "artist": {"type": "string", "maxLength": 500},
+        "album": {"type": "string", "maxLength": 500},
+        "albumArtist": {"type": "string", "maxLength": 500},
+        "composer": {"type": "string", "maxLength": 500},
+        "trackNumber": {"type": "integer", "minimum": 1},
+        "discNumber": {"type": "integer", "minimum": 1},
+        "date": {"type": "string", "maxLength": 80},
+        "language": {"type": "string", "maxLength": 35}
+      },
+      "additionalProperties": true
+    },
+    "technical": {
+      "type": "object",
+      "properties": {
+        "observedAt": {"type": "string", "format": "date-time", "maxLength": 64},
+        "source": {"enum": ["browser", "local-tool", "file-tags", "unknown"]},
+        "sizeBytes": {"type": "integer", "minimum": 0},
+        "etag": {"type": "string", "maxLength": 512},
+        "mimeType": {"type": "string", "maxLength": 160},
+        "container": {"type": "string", "maxLength": 80},
+        "durationSeconds": {"type": "number", "minimum": 0, "maximum": 10000000},
+        "video": {
+          "type": "object",
+          "properties": {
+            "width": {"type": "integer", "minimum": 1, "maximum": 65535},
+            "height": {"type": "integer", "minimum": 1, "maximum": 65535},
+            "displayWidth": {"type": "integer", "minimum": 1, "maximum": 65535},
+            "displayHeight": {"type": "integer", "minimum": 1, "maximum": 65535},
+            "rotationDegrees": {"type": "integer", "minimum": -360, "maximum": 360},
+            "frameRate": {"type": "number", "exclusiveMinimum": 0, "maximum": 1000},
+            "codec": {"type": "string", "maxLength": 80},
+            "bitRate": {"type": "integer", "minimum": 0},
+            "colorTransfer": {"type": "string", "maxLength": 80},
+            "colorPrimaries": {"type": "string", "maxLength": 80},
+            "hdrFormat": {"type": "string", "maxLength": 80}
+          },
+          "additionalProperties": true
+        },
+        "audio": {
+          "type": "object",
+          "properties": {
+            "codec": {"type": "string", "maxLength": 80},
+            "sampleRateHz": {"type": "integer", "minimum": 1, "maximum": 768000},
+            "bitDepth": {"type": "integer", "minimum": 1, "maximum": 64},
+            "channels": {"type": "integer", "minimum": 1, "maximum": 256},
+            "bitRate": {"type": "integer", "minimum": 0},
+            "variableBitRate": {"type": "boolean"}
+          },
+          "additionalProperties": true
+        },
+        "image": {
+          "type": "object",
+          "properties": {
+            "width": {"type": "integer", "minimum": 1, "maximum": 100000},
+            "height": {"type": "integer", "minimum": 1, "maximum": 100000},
+            "orientedWidth": {"type": "integer", "minimum": 1, "maximum": 100000},
+            "orientedHeight": {"type": "integer", "minimum": 1, "maximum": 100000},
+            "format": {"type": "string", "maxLength": 80},
+            "orientation": {"type": "integer", "minimum": 1, "maximum": 8}
+          },
+          "additionalProperties": true
+        },
+        "audioTracks": {
+          "type": "array",
+          "maxItems": 128,
+          "items": {"$ref": "#/$defs/track"}
+        },
+        "subtitleTracks": {
+          "type": "array",
+          "maxItems": 128,
+          "items": {"$ref": "#/$defs/track"}
+        }
+      },
+      "additionalProperties": true
+    },
+    "track": {
+      "type": "object",
+      "properties": {
+        "label": {"type": "string", "maxLength": 200},
+        "lang": {"type": "string", "maxLength": 35},
+        "role": {"type": "string", "maxLength": 120},
+        "codec": {"type": "string", "maxLength": 80},
+        "channels": {"type": "integer", "minimum": 1, "maximum": 256},
+        "default": {"type": "boolean"}
+      },
+      "additionalProperties": true
+    },
+    "aggregate": {
+      "type": "object",
+      "properties": {
+        "scope": {"enum": ["direct", "recursive"]},
+        "status": {"enum": ["complete", "partial"]},
+        "analysedFiles": {"type": "integer", "minimum": 0},
+        "knownFiles": {"type": "integer", "minimum": 0},
+        "folderCount": {"type": "integer", "minimum": 0},
+        "videoCount": {"type": "integer", "minimum": 0},
+        "photoCount": {"type": "integer", "minimum": 0},
+        "audioCount": {"type": "integer", "minimum": 0},
+        "otherCount": {"type": "integer", "minimum": 0},
+        "video4kCount": {"type": "integer", "minimum": 0},
+        "durationVideoSeconds": {"type": "number", "minimum": 0},
+        "durationAudioSeconds": {"type": "number", "minimum": 0},
+        "totalSizeBytes": {"type": "integer", "minimum": 0},
+        "observedAt": {"type": "string", "format": "date-time", "maxLength": 64}
+      },
+      "additionalProperties": true
+    },
+    "credit": {
+      "type": "object",
+      "required": ["name", "role", "sourceIds"],
+      "properties": {
+        "name": {"type": "string", "minLength": 1, "maxLength": 300},
+        "role": {"type": "string", "minLength": 1, "maxLength": 120},
+        "personId": {"type": "string", "maxLength": 160},
+        "character": {"type": "string", "maxLength": 300},
+        "scope": {
+          "type": "object",
+          "properties": {
+            "kind": {"enum": ["work", "season", "episode", "album", "track", "unknown"]},
+            "seasonNumber": {"type": "integer", "minimum": 0},
+            "episodeNumber": {"type": "integer", "minimum": 0},
+            "trackNumber": {"type": "integer", "minimum": 0}
+          },
+          "additionalProperties": true
+        },
+        "sourceIds": {
+          "type": "array",
+          "maxItems": 100,
+          "uniqueItems": true,
+          "items": {"type": "string", "minLength": 1, "maxLength": 120}
+        }
+      },
+      "additionalProperties": true
+    },
+    "artwork": {
+      "type": "object",
+      "properties": {
+        "poster": {"$ref": "#/$defs/artworkItem"},
+        "backdrop": {"$ref": "#/$defs/artworkItem"},
+        "cover": {"$ref": "#/$defs/artworkItem"},
+        "thumbnail": {"$ref": "#/$defs/artworkItem"}
+      },
+      "additionalProperties": true
+    },
+    "artworkItem": {
+      "type": "object",
+      "required": ["file", "attribution"],
+      "properties": {
+        "file": {"$ref": "#/$defs/safeBasename"},
+        "sourceId": {"type": "string", "maxLength": 120},
+        "attribution": {
+          "type": "object",
+          "required": ["author", "license"],
+          "properties": {
+            "author": {"type": "string", "maxLength": 300},
+            "title": {"type": "string", "maxLength": 500},
+            "pageUrl": {"type": "string", "format": "uri", "pattern": "^https://", "maxLength": 2048},
+            "license": {"type": "string", "maxLength": 200},
+            "licenseUrl": {"type": "string", "format": "uri", "pattern": "^https://", "maxLength": 2048},
+            "changes": {"type": "string", "maxLength": 1000}
+          },
+          "additionalProperties": true
+        }
+      },
+      "additionalProperties": true
+    },
+    "playback": {
+      "type": "object",
+      "properties": {
+        "original": {"$ref": "#/$defs/safeBasename"},
+        "alternatives": {
+          "type": "array",
+          "maxItems": 100,
+          "items": {
+            "type": "object",
+            "required": ["kind", "file"],
+            "properties": {
+              "kind": {"enum": ["file", "hls"]},
+              "file": {"$ref": "#/$defs/safeBasename"},
+              "height": {"type": "integer", "minimum": 1, "maximum": 65535},
+              "bitRate": {"type": "integer", "minimum": 0},
+              "codec": {"type": "string", "maxLength": 80},
+              "editionId": {"type": "string", "maxLength": 160}
+            },
+            "additionalProperties": true
+          }
+        },
+        "subtitles": {"type": "array", "maxItems": 100, "items": {"$ref": "#/$defs/subtitle"}}
+      },
+      "additionalProperties": true
+    },
+    "source": {
+      "type": "object",
+      "required": ["id", "provider", "fields"],
+      "properties": {
+        "id": {"type": "string", "minLength": 1, "maxLength": 120},
+        "provider": {"enum": ["manual", "wikidata", "tvmaze", "musicbrainz", "cover-art-archive", "wikimedia-commons", "other"]},
+        "externalId": {"type": "string", "minLength": 1, "maxLength": 300},
+        "url": {"type": "string", "format": "uri", "pattern": "^https://", "maxLength": 2048},
+        "retrievedAt": {"type": "string", "format": "date-time", "maxLength": 64},
+        "fields": {"type": "array", "minItems": 1, "maxItems": 200, "uniqueItems": true, "items": {"type": "string", "minLength": 1, "maxLength": 160}},
+        "reuseTerms": {
+          "type": "object",
+          "required": ["reviewStatus"],
+          "properties": {
+            "reviewStatus": {"enum": ["verified", "unverified"]},
+            "license": {"type": "string", "maxLength": 200},
+            "licenseUrl": {"type": "string", "format": "uri", "pattern": "^https://", "maxLength": 2048},
+            "attributionRequired": {"type": "boolean"},
+            "shareAlike": {"type": "boolean"},
+            "notes": {"type": "string", "maxLength": 2000}
+          },
+          "allOf": [
+            {
+              "if": {"properties": {"reviewStatus": {"const": "verified"}}, "required": ["reviewStatus"]},
+              "then": {"required": ["license", "attributionRequired", "shareAlike"]},
+              "else": {"required": ["notes"]}
+            }
+          ],
+          "additionalProperties": true
+        }
+      },
+      "allOf": [
+        {
+          "if": {"properties": {"provider": {"const": "manual"}}, "required": ["provider"]},
+          "then": {},
+          "else": {"required": ["externalId", "url", "retrievedAt", "reuseTerms"]}
+        }
+      ],
+      "additionalProperties": true
+    },
+    "lockApproval": {
+      "type": "object",
+      "required": ["confirmed", "confirmedAt", "fields"],
+      "properties": {
+        "confirmed": {"const": true},
+        "confirmedAt": {"type": "string", "format": "date-time", "maxLength": 64},
+        "fields": {"type": "array", "minItems": 1, "maxItems": 100, "uniqueItems": true, "items": {"type": "string", "minLength": 1, "maxLength": 160}}
+      },
+      "additionalProperties": true
+    }
+  }
+}
