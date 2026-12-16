@@ -16,6 +16,10 @@ Le compte `peerguuu` déjà créé se connecte au provisionneur pour importer le
 
 Les 26 dossiers indiqués sont fournis dans `community-apps/` depuis [`Peergos/example-apps`](https://github.com/Peergos/example-apps/tree/0d56b6ed6db535e9095492c0e0a5ef5726a1c2b7), révision épinglée. Le service importe les applications manquantes sous le compte `peerguuu` à chaque démarrage. Peergos v1.46.0 intègre déjà Address Book; ce dossier est conservé comme source mais la copie personnalisée est ignorée. Chat est réservé par Peergos à sa galerie d'applications; le script le récupère uniquement depuis `/peergos/recommended-apps/chat` s'il est disponible.
 
+Le provisionneur applique aussi des corrections locales versionnées à VLC.js, Album, Document Viewer et Forum et les synchronise quand la version installée est plus ancienne. Forum et Album sont des modèles de conversation : pour les ouvrir, utiliser **Partager** sur leur icône du Launcher afin de créer ou choisir une conversation. Album affiche maintenant une explication si aucune conversation n'est transmise ou si son initialisation n'aboutit pas. Peergos demandera les permissions déclarées par chaque app; Album demande aussi de choisir le dossier photo auquel il doit accéder.
+
+Document Viewer peut être lancé depuis le Launcher et propose alors le sélecteur Peergos pour ouvrir un fichier DOCX ou ODT; il reste aussi accessible depuis le menu d'un fichier associé. Device Capture utilise le sélecteur de capture fourni par l'appareil. L'avertissement de console `focus-without-user-activation` provient de la sandbox Peergos et n'est pas, à lui seul, une erreur de capture.
+
 L'import ne donne aucune autorisation d'accès aux fichiers, contacts, messages ou à la boîte mail. Peergos demande les autorisations nécessaires lors de l'utilisation de chaque application. Les applications personnalisées fonctionnent dans l'isolation prévue par [la documentation Peergos](https://book.peergos.org/features/apps.html).
 
 ## Exploitation

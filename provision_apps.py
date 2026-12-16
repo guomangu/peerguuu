@@ -28,6 +28,12 @@ APP_FOLDERS = (
     "drawio", "calculator", "forum", "chat", "email", "address-book",
     "passwords", "chess", "doom", "chat-api", "file-picker", "folder-picker",
 )
+APP_PATCH_VERSIONS = {
+    "vlc.js": "0.6.3",
+    "album": "1.1.2",
+    "doc-viewer": "1.0.2",
+    "forum": "1.0.2",
+}
 PROMPT = re.compile(r" > ")
 GENERATED_PASSWORD = re.compile(r"Generated password:\s*([^\r\n]+)")
 LOGIN_PROMPT = re.compile(r"Enter password for ['\"]?[^\r\n>]+['\"]?")
@@ -139,6 +145,386 @@ def container(values: dict[str, str]) -> str:
     return required(values, "PEERGOS_CONTAINER_NAME", "peergos")
 
 
+def patch_manifest_version(folder: Path, version: str) -> None:
+    manifest = folder / "peergos-app.json"
+    try:
+        props = json.loads(manifest.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        raise ProvisionError(f"Manifeste invalide: {folder.name}.") from None
+    if props.get("version") != version:
+        props["version"] = version
+        manifest.write_text(json.dumps(props, ensure_ascii=False, indent=4) + "\n", encoding="utf-8")
+
+
+def patch_message_template(folder: Path) -> None:
+    asset = folder / "assets" / "index.html"
+    try:
+        source = asset.read_text(encoding="utf-8")
+    except OSError:
+        raise ProvisionError(f"Fichier principal absent: {folder.name}.") from None
+    old = "let matches = reply.chats.filter(c => c.chatId = ChatId);"
+    new = "let matches = reply.chats.filter(c => c.chatId === ChatId);"
+    if old in source:
+        source = source.replace(old, new, 1)
+        asset.write_text(source, encoding="utf-8")
+    elif new not in source:
+        raise ProvisionError(f"La correction de conversation ne reconnaît pas {folder.name}.")
+
+
+def patch_vlc_source(folder: Path) -> None:
+    asset = folder / "assets" / "index.html"
+    try:
+        source = asset.read_text(encoding="utf-8")
+    except OSError:
+        raise ProvisionError("Le fichier VLC.js est absent.") from None
+
+    if "function rangeTotal(response, unsatisfied = false)" not in source:
+        stream_pattern = re.compile(
+            r"function stream\(video, vlcFile, videoFileSize, offset\) \{.*?\n\}\n\nasync function initializeVLCControls",
+            re.S,
+        )
+        replacement = '''function rangeTotal(response, unsatisfied = false) {
+    let contentRange = response.headers.get('Content-Range') || '';
+    let match = unsatisfied ? contentRange.match(/^(?:bytes\\s+)?\\*\\/(\\d+)$/i) : contentRange.match(/^bytes\\s+\\d+-\\d+\\/(\\d+)$/i);
+    let size = match ? Number(match[1]) : NaN;
+    return Number.isSafeInteger(size) && size > 0 ? size : null;
+}
+
+async function requestMediaRange(video, start, end, knownSize) {
+    let response = await fetch(video.source, {headers: {'range': 'bytes=' + start + '-' + end}});
+    let actualSize = response.status === 416 ? rangeTotal(response, true) : rangeTotal(response);
+    if (response.status === 416 && actualSize && start < actualSize) {
+        let retryEnd = start === 0 ? start + 1 : start + (1024 * 1024) - 1;
+        let reducedEnd = Math.min(end, retryEnd, actualSize - 1);
+        if (reducedEnd < end) {
+            end = reducedEnd;
+            response = await fetch(video.source, {headers: {'range': 'bytes=' + start + '-' + end}});
+        }
+    }
+    if (response.status !== 206) {
+        let contentRange = response.headers.get('Content-Range') || '(absent)';
+        throw new Error('Range request failed with HTTP ' + response.status + ' for bytes=' + start + '-' + end + ' (Content-Range: ' + contentRange + ').');
+    }
+    return {response: response, size: rangeTotal(response) || actualSize || knownSize};
+}
+
+function stream(video, vlcFile, videoFileSize, offset) {
+    bufferedPercentage = Math.min(100, (offset / videoFileSize) * 100.0);
+    if (offset < videoFileSize) {
+        let startRange = offset;
+        let endRange = Math.min(videoFileSize, offset + (5 * 1024 * 1024) -1);
+        requestMediaRange(video, startRange, endRange, videoFileSize).then(result => result.response.arrayBuffer()).then(buffer => {
+            let bytes = new Uint8Array(buffer);
+            if (bytes.length === 0) {
+                throw new Error('The server returned an empty byte range.');
+            }
+            vlcFile.set(bytes, startRange);
+            updateSeekBar();
+            stream(video, vlcFile, videoFileSize, offset + bytes.length);
+        }).catch(error => {
+            console.error('VLC.js could not read the next media range:', error);
+        });
+    } else {
+        updateSeekBar();
+    }
+}
+
+async function initializeVLCControls'''
+        source, count = stream_pattern.subn(replacement, source, count=1)
+        if count != 1:
+            raise ProvisionError("La correction VLC.js ne reconnaît pas la boucle de streaming.")
+
+    if "let firstRange = await requestMediaRange(video, 0, endRange, videoFileSize);" not in source:
+        init_pattern = re.compile(
+            r"let headResponse = await fetch\(video\.source, \{ method: 'HEAD' \}\);.*?"
+            r"let startBytes = await startOfFileResponse\.arrayBuffer\(\)\.then\(buffer => new Uint8Array\(buffer\)\);",
+            re.S,
+        )
+        init_replacement = '''let headResponse = await fetch(video.source, { method: 'HEAD' });
+            if (!headResponse.ok) {
+                throw new Error('Unable to read media metadata (HTTP ' + headResponse.status + ').');
+            }
+            let videoFileSize = Number(headResponse.headers.get('Content-Length'));
+            if (!Number.isSafeInteger(videoFileSize) || videoFileSize <= 0) {
+                throw new Error('The server did not provide a valid media file size.');
+            }
+            var endRange = Math.min(videoFileSize - 1, 1);
+            let firstRange = await requestMediaRange(video, 0, endRange, videoFileSize);
+            videoFileSize = firstRange.size;
+            if (!Number.isSafeInteger(videoFileSize) || videoFileSize <= 0) {
+                throw new Error('Unable to determine the media file size from the range response.');
+            }
+            let startBytes = await firstRange.response.arrayBuffer().then(buffer => new Uint8Array(buffer));'''
+        source, count = init_pattern.subn(init_replacement, source, count=1)
+        if count != 1:
+            raise ProvisionError("La correction VLC.js ne reconnaît pas la première plage vidéo.")
+
+    if "let lastRange = await requestMediaRange(video, startRange, endRange, videoFileSize);" not in source:
+        tail_pattern = re.compile(
+            r"var startRange = Math\.max\(0, videoFileSize - \(5 \* 1024 \* 1024\)\);.*?"
+            r"let endBytes = await endOfFileRequest\.arrayBuffer\(\)\.then\(buffer => new Uint8Array\(buffer\));",
+            re.S,
+        )
+        tail_replacement = '''var startRange = Math.max(0, videoFileSize - (5 * 1024 * 1024));
+            endRange = videoFileSize -1;
+            let endBytes = new Uint8Array(0);
+            if (startRange > 0) {
+                let lastRange = await requestMediaRange(video, startRange, endRange, videoFileSize);
+                videoFileSize = lastRange.size;
+                endBytes = await lastRange.response.arrayBuffer().then(buffer => new Uint8Array(buffer));
+            }'''
+        source, count = tail_pattern.subn(tail_replacement, source, count=1)
+        if count != 1:
+            raise ProvisionError("La correction VLC.js ne reconnaît pas la plage finale vidéo.")
+
+    if "stream(video, vlcFile, videoFileSize, startBytes.length);" not in source:
+        source = source.replace(
+            "stream(video, vlcFile, videoFileSize, 5 * 1014 * 1024);",
+            "stream(video, vlcFile, videoFileSize, startBytes.length);",
+            1,
+        )
+        if "stream(video, vlcFile, videoFileSize, startBytes.length);" not in source:
+            raise ProvisionError("La correction VLC.js ne reconnaît pas l'offset de reprise.")
+
+    parser_old = r"contentRange.match(/^bytes\s+\*\/(\d+)$/i)"
+    parser_new = r"contentRange.match(/^(?:bytes\s+)?\*\/(\d+)$/i)"
+    if parser_old in source:
+        source = source.replace(parser_old, parser_new, 1)
+    elif parser_new not in source:
+        raise ProvisionError("La correction VLC.js ne reconnaît pas l'en-tête Content-Range.")
+
+    retry_new = """let retryEnd = start === 0 ? start + 1 : start + (1024 * 1024) - 1;
+        let reducedEnd = Math.min(end, retryEnd, actualSize - 1);
+        if (reducedEnd < end) {
+            end = reducedEnd;
+            response = await fetch(video.source, {headers: {'range': 'bytes=' + start + '-' + end}});
+        }"""
+    retry_legacy = """end = Math.min(end, actualSize - 1);
+        response = await fetch(video.source, {headers: {'range': 'bytes=' + start + '-' + end}});"""
+    retry_intermediate = """let retryEnd = start === 0 ? start + 1 : start + (1024 * 1024) - 1;
+        end = Math.min(end, retryEnd, actualSize - 1);
+        response = await fetch(video.source, {headers: {'range': 'bytes=' + start + '-' + end}});"""
+    if retry_legacy in source:
+        source = source.replace(retry_legacy, retry_new, 1)
+    elif retry_intermediate in source:
+        source = source.replace(retry_intermediate, retry_new, 1)
+    elif retry_new not in source:
+        raise ProvisionError("La correction VLC.js ne reconnaît pas le repli de plage.")
+
+    error_old = "throw new Error('Range request failed with HTTP ' + response.status + '.');"
+    error_new = """let contentRange = response.headers.get('Content-Range') || '(absent)';
+        throw new Error('Range request failed with HTTP ' + response.status + ' for bytes=' + start + '-' + end + ' (Content-Range: ' + contentRange + ').');"""
+    if error_old in source:
+        source = source.replace(error_old, error_new, 1)
+    elif error_new not in source:
+        raise ProvisionError("La correction VLC.js ne reconnaît pas le diagnostic HTTP 416.")
+
+    first_range_old = "var endRange = Math.min(videoFileSize, 5 * 1024 * 1024) -1;"
+    first_range_new = "var endRange = Math.min(videoFileSize - 1, 1);"
+    if first_range_old in source:
+        source = source.replace(first_range_old, first_range_new, 1)
+    elif first_range_new not in source:
+        raise ProvisionError("La correction VLC.js ne reconnaît pas la sonde initiale.")
+
+    asset.write_text(source, encoding="utf-8")
+
+
+def patch_album_source(folder: Path) -> None:
+    asset = folder / "assets" / "index.html"
+    try:
+        source = asset.read_text(encoding="utf-8")
+    except OSError:
+        raise ProvisionError("Le fichier Album est absent.") from None
+
+    if 'id="album-init-error"' not in source:
+        if '<div id="photostream">' not in source:
+            raise ProvisionError("La correction Album ne reconnaît pas la zone photo.")
+        source = source.replace(
+            '<div id="photostream">',
+            '<div id="album-init-error" role="alert" style="display:none;max-width:48rem;margin:1.5rem auto;padding:1rem;text-align:center;color:inherit;"></div>\n\t\t\t<div id="photostream">',
+            1,
+        )
+
+    if "function showInitError(message)" not in source:
+        init_pattern = re.compile(r"function init\(\)\s*\{.*?\n\s*function exportAlbum\(\)\s*\{", re.S)
+        init_replacement = '''function showInitError(message) {
+            completedInit = true;
+            hideSpinner();
+            let status = document.getElementById("album-init-error");
+            status.textContent = message;
+            status.style.display = "block";
+        }
+        function init() {
+            let url = new URL(window.location.href);
+            Username = url.searchParams.get("username");
+            ChatId = url.searchParams.get("chatId");
+            if (!ChatId) {
+                showInitError("Pour ouvrir Album, utilisez « Partager » sur son icône, puis choisissez ou créez une conversation.");
+                return;
+            }
+            showSpinner();
+            let settled = false;
+            let timeout = window.setTimeout(() => {
+                if (!settled) {
+                    settled = true;
+                    showInitError("Album ne répond pas. Vérifiez le partage et les autorisations de l’application, puis réessayez.");
+                }
+            }, 20000);
+            loadTopics((loaded) => {
+                if (settled) return;
+                settled = true;
+                window.clearTimeout(timeout);
+                if (loaded === false) {
+                    showInitError("Album ne trouve pas cette conversation. Ouvrez-le depuis « Partager » et choisissez une conversation valide.");
+                    return;
+                }
+                displayPhotos();
+                hideSpinner();
+                completedInit = true;
+            });
+        }
+        function exportAlbum() {'''
+        source, count = init_pattern.subn(init_replacement, source, count=1)
+        if count != 1:
+            raise ProvisionError("La correction Album ne reconnaît pas son initialisation.")
+
+    missing_chat_pattern = re.compile(
+        r"if \(matches\.length != 1\) \{\s*console\.log\('Chat not found!'\);\s*\} else \{",
+        re.S,
+    )
+    source, count = missing_chat_pattern.subn(
+        "if (matches.length != 1) {\n                            console.log('Chat not found!');\n                            callback(false);\n                        } else {",
+        source,
+        count=1,
+    )
+    if count == 0 and "callback(false);" not in source:
+        raise ProvisionError("La correction Album ne reconnaît pas le cas de conversation absente.")
+
+    failed_chat_pattern = re.compile(
+        r"console\.log\('Unable to retrieve chat'\);\s*callback\(\);",
+        re.S,
+    )
+    source, count = failed_chat_pattern.subn(
+        "console.log('Unable to retrieve chat');\n\t\t\t\t\tcallback(false);",
+        source,
+        count=1,
+    )
+    if count == 0 and "console.log('Unable to retrieve chat');" in source and "callback(false);" not in source:
+        raise ProvisionError("La correction Album ne reconnaît pas l’erreur de chargement.")
+
+    asset.write_text(source, encoding="utf-8")
+
+
+def patch_document_viewer(folder: Path) -> None:
+    manifest = folder / "peergos-app.json"
+    asset = folder / "assets" / "index.html"
+    try:
+        props = json.loads(manifest.read_text(encoding="utf-8"))
+        source = asset.read_text(encoding="utf-8")
+    except (OSError, json.JSONDecodeError):
+        raise ProvisionError("Les fichiers de Document Viewer sont absents ou invalides.") from None
+
+    if 'id="open-document"' not in source:
+        if '<div><span id="status"></span></div>' not in source:
+            raise ProvisionError("La correction Document Viewer ne reconnaît pas son statut.")
+        source = source.replace(
+            '<div><span id="status"></span></div>',
+            '<div><span id="status" role="status" aria-live="polite"></span></div>\n        <button id="open-document" type="button" onclick="chooseDocument()" style="display:none;margin:1rem;padding:.6rem 1rem;">Open a DOCX or ODT document</button>',
+            1,
+        )
+
+    if "async function chooseDocument()" not in source:
+        viewer_pattern = re.compile(r"function onload\(\)\s*\{.*?\n\s*function renderDocx\(text\)\s*\{", re.S)
+        viewer_replacement = '''function onload() {
+            let filePath = new URL(window.location.href).searchParams.get("path");
+            if (filePath) {
+                loadDocument(filePath);
+                return;
+            }
+            setStatus("Select a DOCX or ODT document to view.");
+            document.getElementById("open-document").style.display = "block";
+        }
+        async function chooseDocument() {
+            const button = document.getElementById("open-document");
+            button.disabled = true;
+            setStatus("Choose a DOCX or ODT document.");
+            try {
+                const response = await fetch('/peergos-api/v0/file-picker?extension=docx,odt');
+                if (!response.ok) throw new Error('File picker returned HTTP ' + response.status);
+                const selected = await response.json();
+                if (!Array.isArray(selected) || selected.length === 0) {
+                    setStatus("No document selected.");
+                    return;
+                }
+                loadDocument(selected[0]);
+            } catch (error) {
+                setStatus("Unable to select a document.");
+                console.error("Document Viewer file selection failed:", error);
+            } finally {
+                button.disabled = false;
+            }
+        }
+        function loadDocument(filePath) {
+            setStatus('Loading file...');
+            fetch(filePath, { method: 'GET' }).then(function(response) {
+                if (!response.ok) throw new Error('File request returned HTTP ' + response.status);
+                return response.arrayBuffer();
+            }).then(function(fileContents) {
+                if (filePath.toLowerCase().endsWith('.odt')) {
+                    let x2t = window.Module;
+                    let convert = function() {
+                        try {
+                            if (!x2t.FS.analyzePath('/working').exists) x2t.FS.mkdir('/working');
+                            let data = new Uint8Array(fileContents);
+                            let filename = filePath.substring(filePath.lastIndexOf('/') + 1);
+                            let output = x2tConvertDataInternal(x2t, data, filename, 'odt', 'docx');
+                            renderDocx(output);
+                        } catch (error) {
+                            setStatus("Unable to convert document.");
+                            console.error("Document Viewer conversion failed:", error);
+                        }
+                    };
+                    if (x2t.calledRun) {
+                        convert();
+                    } else {
+                        x2t.onRuntimeInitialized = convert;
+                        x2t.run();
+                    }
+                } else {
+                    renderDocx(fileContents);
+                }
+            }).catch(function(error) {
+                setStatus("Unable to load document.");
+                console.error("Document Viewer could not load the selected file:", error);
+            });
+        }
+        function renderDocx(text) {'''
+        source, count = viewer_pattern.subn(viewer_replacement, source, count=1)
+        if count != 1:
+            raise ProvisionError("La correction Document Viewer ne reconnaît pas son initialisation.")
+
+    asset.write_text(source, encoding="utf-8")
+    props["launchable"] = True
+    manifest.write_text(json.dumps(props, ensure_ascii=False, indent=4) + "\n", encoding="utf-8")
+
+
+def prepare_community_app_patches() -> None:
+    apps_dir = ROOT / "community-apps"
+    for folder_name, version in APP_PATCH_VERSIONS.items():
+        folder = apps_dir / folder_name
+        if not folder.is_dir():
+            raise ProvisionError(f"Dossier communautaire manquant: {folder_name}.")
+        if folder_name == "vlc.js":
+            patch_vlc_source(folder)
+        elif folder_name == "album":
+            patch_album_source(folder)
+        elif folder_name == "doc-viewer":
+            patch_document_viewer(folder)
+        else:
+            patch_message_template(folder)
+        patch_manifest_version(folder, version)
+
+
 def cli_shell(values: dict[str, str], username: str) -> PtyProcess:
     args = [
         "podman", "exec", "-it", "--env", "PATH=/opt/jre/bin:/usr/bin:/bin",
@@ -179,6 +565,30 @@ def remote_exists(child: PtyProcess, remote_path: str) -> bool:
     return MISSING_REMOTE not in output
 
 
+def remote_manifest_version(child: PtyProcess, manifest_path: str) -> str | None:
+    output = run_command(child, f"cat {manifest_path}", timeout=120)
+    match = re.search(r'"version"\s*:\s*"([^"\r\n]+)"', output)
+    return match.group(1) if match else None
+
+
+def sync_compatibility_patch(child: PtyProcess, folder: Path, folder_name: str, dest: str) -> None:
+    expected_version = APP_PATCH_VERSIONS[folder_name]
+    manifest_path = f"{dest}/peergos-app.json"
+    if remote_manifest_version(child, manifest_path) == expected_version:
+        print(f"Déjà corrigée: {folder_name} ({expected_version}).", flush=True)
+        return
+
+    for relative_path in ("assets/index.html", "peergos-app.json"):
+        local_path = f"/opt/peergos/community-apps/{folder_name}/{relative_path}"
+        remote_path = f"{dest}/{relative_path}"
+        output = run_command(child, f"put {local_path} {remote_path}", timeout=900)
+        if "Successfully uploaded" not in output:
+            raise ProvisionError(f"Impossible de mettre à jour {folder_name}.")
+    if remote_manifest_version(child, manifest_path) != expected_version:
+        raise ProvisionError(f"La version corrigée de {folder_name} n'a pas été confirmée.")
+    print(f"Corrigée et mise à jour: {folder_name} ({expected_version}).", flush=True)
+
+
 def app_id_from_manifest(folder: Path) -> str:
     manifest_path = folder / "peergos-app.json"
     if not manifest_path.is_file():
@@ -215,7 +625,10 @@ def install_apps(values: dict[str, str], child: PtyProcess) -> None:
             continue
         dest = f"{apps_root}/{app_id}"
         if remote_exists(child, dest):
-            print(f"Déjà présente: {folder_name} ({app_id}).", flush=True)
+            if folder_name in APP_PATCH_VERSIONS:
+                sync_compatibility_patch(child, folder, folder_name, dest)
+            else:
+                print(f"Déjà présente: {folder_name} ({app_id}).", flush=True)
             continue
         source = f"/opt/peergos/community-apps/import/{app_id}"
         output = run_command(child, f"put --skip-existing {source} {apps_root}")
@@ -275,6 +688,7 @@ def install_store_chat(values: dict[str, str], child: PtyProcess, username: str,
 def main() -> int:
     try:
         values = read_env()
+        prepare_community_app_patches()
         child = login(values)
         try:
             install_apps(values, child)

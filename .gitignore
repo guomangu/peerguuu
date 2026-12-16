@@ -3,3 +3,4 @@ peergos-data/
 community-apps/
 *.log
 __pycache__/
+Mémoire.md
