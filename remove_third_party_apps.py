@@ -27,6 +27,7 @@ LONG_ENTRY = re.compile(
     r"^(?P<mode>[d-][rw-][rw-]) {2}.{9} {2}"
     r"\d{4}-\d{2}-\d{2} \d{2}:\d{2} {2}(?P<name>.+)$"
 )
+ANSI_ESCAPE = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|[=>])")
 DELETE_DIRECTORY_PROMPT = re.compile(
     r"Delete directory and all contents of ([^\r\n]+) \(Y/N\)"
 )
@@ -77,6 +78,31 @@ def parse_long_listing(output: str, *, validate_names: bool = True) -> list[Remo
             raise RemovalError("Nom direct sous `.apps` mal formé; arrêt sans suppression.")
         entries.append(RemoteEntry(name=name, is_directory=is_directory))
     return entries
+
+
+def normalize_cli_listing_output(output: str, command: str, username: str) -> str:
+    """Remove only the expected PTY echo and final Peergos prompt from CLI output."""
+    if not SAFE_USERNAME.fullmatch(username):
+        raise RemovalError("Nom de compte Peergos mal formé; sortie CLI rejetée.")
+    cleaned = ANSI_ESCAPE.sub("", output).replace("\r\n", "\n").replace("\r", "\n")
+    lines = cleaned.splitlines()
+    nonblank = [index for index, line in enumerate(lines) if line.strip()]
+    if not nonblank:
+        raise RemovalError("Sortie `ls -l` Peergos vide; arrêt sans suppression.")
+
+    first = nonblank[0]
+    if lines[first] == command:
+        lines.pop(first)
+    nonblank = [index for index, line in enumerate(lines) if line.strip()]
+    if not nonblank:
+        raise RemovalError("La sortie `ls -l` ne contient pas le prompt Peergos attendu.")
+
+    final = nonblank[-1]
+    prompt_line = re.fullmatch(rf"{re.escape(username)}@https?://\S+", lines[final].strip())
+    if prompt_line is None or any(line.strip() for line in lines[final + 1 :]):
+        raise RemovalError("La sortie `ls -l` ne se termine pas par le prompt Peergos attendu.")
+    lines.pop(final)
+    return "\n".join(line for line in lines if line.strip())
 
 
 def _owned_app_ids() -> set[str]:
@@ -166,7 +192,12 @@ class PeergosCliRemovalClient:
     def list_directory(self, path: str) -> list[RemoteEntry] | None:
         if not path.startswith("/") or any(not SAFE_APP_ID.fullmatch(part) and part != ".apps" for part in path.split("/")[1:]):
             raise RemovalError("Chemin Peergos mal formé; aucun appel CLI exécuté.")
-        output = run_command(self.child, f"ls -l {path}", timeout=120)
+        command = f"ls -l {path}"
+        output = normalize_cli_listing_output(
+            run_command(self.child, command, timeout=120),
+            command,
+            path.split("/", 2)[1],
+        )
         if MISSING_REMOTE in output:
             return None
         strict_names = path.endswith("/.apps")
