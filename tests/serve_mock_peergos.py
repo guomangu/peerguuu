@@ -3,15 +3,17 @@
 from __future__ import annotations
 
 import argparse
+import base64
 import io
 import json
 import mimetypes
 import re
 import threading
 import wave
+from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import unquote, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -32,15 +34,55 @@ def make_silent_wav() -> bytes:
 
 
 SILENT_WAV = make_silent_wav()
+# 24-byte PNG header sufficient for the client's signature check. It is a
+# synthetic fixture, not a redistributable image asset.
+TINY_PNG = bytes.fromhex("89504e470d0a1a0a0000000d494844520000000100000001")
+TINY_PNG_BASE64 = base64.b64encode(TINY_PNG).decode("ascii")
+
+
+@dataclass(frozen=True)
+class PreviewReply:
+    status: int = 200
+    body: str | bytes = TINY_PNG_BASE64
+    content_type: str = "text/plain; charset=utf-8"
+
+
+@dataclass
+class MockPeergosState:
+    """In-memory synthetic grant tree and preview replies for local QA."""
+
+    grant_id: str = GRANT_ID
+    grants: list[dict[str, object]] = field(default_factory=lambda: [
+        {
+            "grantId": GRANT_ID,
+            "path": "/Preview Library",
+            "persist": True,
+            "write": False,
+            "granted": 1_798_000_000_000,
+            "stale": False,
+        }
+    ])
+    directories: dict[tuple[str, ...], dict[str, list[str]]] = field(default_factory=lambda: {
+        (): {"files": [AUDIO_NAME], "subFolders": []},
+    })
+    files: dict[tuple[str, ...], bytes] = field(default_factory=lambda: {
+        (AUDIO_NAME,): SILENT_WAV,
+    })
+    file_types: dict[tuple[str, ...], str] = field(default_factory=lambda: {
+        (AUDIO_NAME,): "audio/wav",
+    })
+    previews: dict[tuple[str, ...], PreviewReply | str | bytes | None] = field(default_factory=dict)
+    requests: list[dict[str, object]] = field(default_factory=list)
 
 
 def _json_bytes(value: object) -> bytes:
     return json.dumps(value, ensure_ascii=False).encode("utf-8")
 
 
-def make_handler(assets_root: Path = ASSETS_ROOT):
+def make_handler(assets_root: Path = ASSETS_ROOT, state: MockPeergosState | None = None):
     """Create an isolated request handler rooted at local app assets."""
     resolved_assets = assets_root.resolve()
+    preview_state = state or MockPeergosState()
 
     class MockPeergosHandler(BaseHTTPRequestHandler):
         server_version = "GUUU-Peergos-Preview/1"
@@ -67,44 +109,24 @@ def make_handler(assets_root: Path = ASSETS_ROOT):
             self.do_GET()
 
         def do_GET(self) -> None:  # noqa: N802 - stdlib HTTP handler API
-            path = urlsplit(self.path).path
+            parsed = urlsplit(self.path)
+            path = parsed.path
 
             if path == "/peergos-api/v0/grants/":
-                self._send_json(
-                    200,
-                    [
-                        {
-                            "grantId": GRANT_ID,
-                            "path": "/Preview Library",
-                            "persist": True,
-                            "write": False,
-                            "granted": 1_798_000_000_000,
-                            "stale": False,
-                        }
-                    ],
-                )
+                preview_state.requests.append({"method": self.command, "path": self.path})
+                self._send_json(200, preview_state.grants)
                 return
 
             if path == "/peergos-api/v0/folders/":
+                preview_state.requests.append({"method": self.command, "path": self.path})
                 # The preview cannot open Peergos' native picker; an empty list
                 # represents a user cancelling that synthetic interaction.
                 self._send_json(200, [])
                 return
 
-            listing_prefix = f"/peergos-api/v0/folder/{GRANT_ID}/"
-            if path == listing_prefix:
-                self._send_json(
-                    200,
-                    {
-                        "files": [AUDIO_NAME],
-                        "subFolders": [],
-                    },
-                )
-                return
-
-            audio_path = listing_prefix + AUDIO_NAME.replace(" ", "%20")
-            if path == audio_path or unquote(path) == listing_prefix + AUDIO_NAME:
-                self._send_audio()
+            folder_prefix = "/peergos-api/v0/folder/"
+            if path.startswith(folder_prefix):
+                self._serve_folder_request(parsed, preview_state, folder_prefix)
                 return
 
             asset_prefix = "/apps/guuu-media-center/assets/"
@@ -120,40 +142,91 @@ def make_handler(assets_root: Path = ASSETS_ROOT):
 
             self._send_json(404, {"error": "not-found"})
 
-        def _send_audio(self) -> None:
+        def _serve_folder_request(self, parsed, state: MockPeergosState, prefix: str) -> None:
+            remainder = parsed.path[len(prefix):]
+            raw_grant_id, separator, raw_segments = remainder.partition("/")
+            grant_id = unquote(raw_grant_id)
+            segments = tuple(unquote(segment) for segment in raw_segments.split("/") if segment) if separator else ()
+            query = parse_qs(parsed.query, keep_blank_values=True)
+            state.requests.append({
+                "method": self.command,
+                "path": self.path,
+                "grantId": grant_id,
+                "segments": segments,
+                "query": query,
+            })
+
+            active_grant = any(
+                grant.get("grantId") == grant_id and grant.get("stale") is False
+                for grant in state.grants
+            )
+            if not active_grant:
+                self._send_json(404, {"error": "stale-grant"})
+                return
+
+            if query.get("preview") == ["true"]:
+                reply = state.previews.get(segments)
+                if reply is None:
+                    self._send_json(404, {"error": "preview-not-found"})
+                elif isinstance(reply, PreviewReply):
+                    body = reply.body.encode("utf-8") if isinstance(reply.body, str) else reply.body
+                    self._send(reply.status, body, reply.content_type)
+                elif isinstance(reply, str):
+                    self._send(200, reply.encode("utf-8"), "text/plain; charset=utf-8")
+                else:
+                    self._send(200, reply, "text/plain; charset=utf-8")
+                return
+
+            listing = state.directories.get(segments)
+            if listing is not None:
+                self._send_json(200, listing)
+                return
+
+            file_bytes = state.files.get(segments)
+            if file_bytes is not None:
+                content_type = state.file_types.get(segments) or mimetypes.guess_type(segments[-1])[0] or "application/octet-stream"
+                self._send_bytes(file_bytes, content_type)
+                return
+
+            self._send_json(404, {"error": "not-found"})
+
+        def _send_bytes(self, content: bytes, content_type: str) -> None:
             range_header = self.headers.get("Range")
             if not range_header:
-                self._send(200, SILENT_WAV, "audio/wav", extra={"Accept-Ranges": "bytes"})
+                self._send(200, content, content_type, extra={"Accept-Ranges": "bytes"})
                 return
             match = re.fullmatch(r"bytes=(\d*)-(\d*)", range_header.strip())
             if not match:
-                self._send(416, b"", "audio/wav", extra={"Content-Range": f"bytes */{len(SILENT_WAV)}"})
+                self._send(416, b"", content_type, extra={"Content-Range": f"bytes */{len(content)}"})
                 return
             first, last = match.groups()
             if first:
                 start = int(first)
-                end = int(last) if last else len(SILENT_WAV) - 1
+                end = int(last) if last else len(content) - 1
             elif last:
                 suffix = int(last)
-                start = max(0, len(SILENT_WAV) - suffix)
-                end = len(SILENT_WAV) - 1
+                start = max(0, len(content) - suffix)
+                end = len(content) - 1
             else:
-                self._send(416, b"", "audio/wav", extra={"Content-Range": f"bytes */{len(SILENT_WAV)}"})
+                self._send(416, b"", content_type, extra={"Content-Range": f"bytes */{len(content)}"})
                 return
-            if start >= len(SILENT_WAV) or end < start:
-                self._send(416, b"", "audio/wav", extra={"Content-Range": f"bytes */{len(SILENT_WAV)}"})
+            if start >= len(content) or end < start:
+                self._send(416, b"", content_type, extra={"Content-Range": f"bytes */{len(content)}"})
                 return
-            end = min(end, len(SILENT_WAV) - 1)
-            body = SILENT_WAV[start:end + 1]
+            end = min(end, len(content) - 1)
+            body = content[start:end + 1]
             self._send(
                 206,
                 body,
-                "audio/wav",
+                content_type,
                 extra={
                     "Accept-Ranges": "bytes",
-                    "Content-Range": f"bytes {start}-{end}/{len(SILENT_WAV)}",
+                    "Content-Range": f"bytes {start}-{end}/{len(content)}",
                 },
             )
+
+        def _send_audio(self) -> None:
+            self._send_bytes(SILENT_WAV, "audio/wav")
 
         def do_POST(self) -> None:  # noqa: N802 - reject all write paths
             self._send_json(405, {"error": "preview-is-read-only"})
@@ -165,13 +238,21 @@ def make_handler(assets_root: Path = ASSETS_ROOT):
     return MockPeergosHandler
 
 
-def make_server(assets_root: Path = ASSETS_ROOT) -> ThreadingHTTPServer:
+def make_server(
+    assets_root: Path = ASSETS_ROOT,
+    state: MockPeergosState | None = None,
+    *,
+    port: int = 0,
+) -> ThreadingHTTPServer:
     """Bind only to IPv4 loopback on an ephemeral port by default."""
-    return ThreadingHTTPServer(("127.0.0.1", 0), make_handler(assets_root))
+    effective_state = state if state is not None else MockPeergosState()
+    server = ThreadingHTTPServer(("127.0.0.1", port), make_handler(assets_root, effective_state))
+    server.preview_state = effective_state
+    return server
 
 
-def serve_forever(assets_root: Path = ASSETS_ROOT) -> None:
-    server = make_server(assets_root)
+def serve_forever(assets_root: Path = ASSETS_ROOT, port: int = 0) -> None:
+    server = make_server(assets_root, port=port)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     print(f"Preview synthétique : http://127.0.0.1:{server.server_port}/apps/guuu-media-center/assets/index.html")
@@ -187,8 +268,9 @@ def serve_forever(assets_root: Path = ASSETS_ROOT) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--assets-root", type=Path, default=ASSETS_ROOT)
+    parser.add_argument("--port", type=int, default=0, help="Port local fixe pour la revue; 0 choisit un port libre")
     args = parser.parse_args()
-    serve_forever(args.assets_root)
+    serve_forever(args.assets_root, args.port)
 
 
 if __name__ == "__main__":
