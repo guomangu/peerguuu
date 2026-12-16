@@ -138,9 +138,9 @@ class LocalAppPackageTests(unittest.TestCase):
         source = root / "apps" / "guuu-media-center"
         source.parent.mkdir(parents=True)
         os.replace(self.app_dir, source)
-        community_data = root / "community-apps" / "guuu-media-center" / "data"
-        community_data.mkdir(parents=True)
-        marker = community_data / "keep.txt"
+        staged_data = root / "peergos-apps" / "guuu-media-center" / "data"
+        staged_data.mkdir(parents=True)
+        marker = staged_data / "keep.txt"
         marker.write_text("user data", encoding="utf-8")
 
         with patch("provision_apps.ROOT", root):
@@ -151,11 +151,11 @@ class LocalAppPackageTests(unittest.TestCase):
         self.assertIn("assets/index.html", first["guuu-media-center"][1])
         self.assertIn("peergos-app.json", first["guuu-media-center"][1])
         self.assertNotIn("data/progress.json", first["guuu-media-center"][1])
-        self.assertFalse((root / "community-apps" / "guuu-media-center" / "data" / "progress.json").exists())
+        self.assertFalse((root / "peergos-apps" / "guuu-media-center" / "data" / "progress.json").exists())
         self.assertEqual(marker.read_text(encoding="utf-8"), "user data")
-        import_path = root / "community-apps" / "import" / "guuumediacenter"
+        import_path = root / "peergos-apps" / "import" / "guuumediacenter"
         self.assertTrue(import_path.is_symlink())
-        self.assertEqual(import_path.resolve(), (root / "community-apps" / "guuu-media-center").resolve())
+        self.assertEqual(import_path.resolve(), (root / "peergos-apps" / "guuu-media-center").resolve())
 
 
 class FakePeergosCLI:
