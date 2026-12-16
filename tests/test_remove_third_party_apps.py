@@ -30,13 +30,14 @@ from remove_third_party_apps import (  # noqa: E402
 )
 
 
-# These are the 19 app IDs observed in the read-only account inventory. The
+# These are the 20 app IDs observed in the read-only account inventory. The
 # expected preview is intentionally independent of the cleanup implementation.
 EXPECTED_INSTALLED_THIRD_PARTY_IDS = [
     "album",
     "chat",
     "chat-api",
     "chess",
+    "devicecapture",
     "documentviewer",
     "doom",
     "drawio",
@@ -338,7 +339,7 @@ class ThirdPartyAppRemovalTests(unittest.TestCase):
         with self.assertRaisesRegex(RemovalError, "Format `ls -l` Peergos inattendu"):
             parse_long_listing("unexpected output\n")
 
-    def test_real_cli_terminal_envelope_yields_exactly_the_19_app_ids(self) -> None:
+    def test_real_cli_terminal_envelope_yields_exactly_the_20_app_ids(self) -> None:
         child = FakeChildProcess()
         client = PeergosCliRemovalClient(child)
         raw_output = build_actual_cli_listing()
