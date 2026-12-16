@@ -12,6 +12,7 @@ import unittest
 from html.parser import HTMLParser
 from pathlib import Path
 from urllib.error import HTTPError
+from urllib.parse import quote
 from urllib.request import Request, urlopen
 
 
@@ -24,7 +25,15 @@ sys.path.insert(0, str(PROJECT_ROOT))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from provision_apps import local_app_manifest, local_app_package_files  # noqa: E402
-from serve_mock_peergos import AUDIO_NAME, GRANT_ID, SILENT_WAV, make_server  # noqa: E402
+from serve_mock_peergos import (  # noqa: E402
+    AUDIO_NAME,
+    GRANT_ID,
+    SILENT_WAV,
+    TINY_PNG_BASE64,
+    MockPeergosState,
+    PreviewReply,
+    make_server,
+)
 
 
 class ResourceReferenceParser(HTMLParser):
@@ -155,6 +164,94 @@ class SyntheticPeergosPreviewTests(unittest.TestCase):
         self.assertEqual(error.exception.code, 405)
         self.assertEqual(error.exception.read(), b'{"error": "preview-is-read-only"}')
         error.exception.close()
+
+
+class SyntheticPeergosTreeTests(unittest.TestCase):
+    def start_server(self, state: MockPeergosState):
+        server = make_server(ASSETS_ROOT, state)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        def stop_server() -> None:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2)
+        self.addCleanup(stop_server)
+        return server, f"http://127.0.0.1:{server.server_port}"
+
+    def test_configurable_tree_handles_mixed_empty_files_only_and_encoded_names(self) -> None:
+        folder = "Médias #100%"
+        image = "Café #100% & Été.png"
+        state = MockPeergosState(
+            directories={
+                (): {"files": ["Root only.mp3"], "subFolders": ["Empty Folder", folder]},
+                ("Empty Folder",): {"files": [], "subFolders": []},
+                (folder,): {"files": [image], "subFolders": []},
+            },
+            files={
+                ("Root only.mp3",): b"synthetic-root-media",
+                (folder, image): b"synthetic-image-original",
+            },
+            file_types={
+                ("Root only.mp3",): "audio/mpeg",
+                (folder, image): "image/png",
+            },
+        )
+        server, base = self.start_server(state)
+
+        with urlopen(f"{base}/peergos-api/v0/folder/{state.grant_id}/", timeout=2) as response:
+            root = json.loads(response.read())
+        self.assertEqual(root, {"files": ["Root only.mp3"], "subFolders": ["Empty Folder", folder]})
+        self.assertEqual(len(state.requests), 1, "le listing ne parcourt pas les sous-dossiers en arrière-plan")
+
+        empty_path = quote("Empty Folder", safe="")
+        with urlopen(f"{base}/peergos-api/v0/folder/{state.grant_id}/{empty_path}", timeout=2) as response:
+            empty = json.loads(response.read())
+        self.assertEqual(empty, {"files": [], "subFolders": []})
+
+        special_path = "/".join(quote(segment, safe="") for segment in (folder, image))
+        with urlopen(f"{base}/peergos-api/v0/folder/{state.grant_id}/{special_path}", timeout=2) as response:
+            self.assertEqual(response.headers.get_content_type(), "image/png")
+            self.assertEqual(response.read(), b"synthetic-image-original")
+        self.assertEqual(state.requests[-1]["segments"], (folder, image))
+        self.assertIn("%23", special_path)
+        self.assertIn("%25", special_path)
+        self.assertIn("%C3%A9", special_path)
+
+    def test_synthetic_preview_success_absence_and_forbidden_error(self) -> None:
+        success = ("Photos", "Été #100%.png")
+        absent = ("Photos", "Absent.png")
+        forbidden = ("Photos", "Denied.png")
+        state = MockPeergosState(
+            directories={
+                (): {"files": [], "subFolders": ["Photos"]},
+                ("Photos",): {"files": [success[-1], absent[-1], forbidden[-1]], "subFolders": []},
+            },
+            previews={
+                success: PreviewReply(body=TINY_PNG_BASE64),
+                absent: None,
+                forbidden: PreviewReply(status=403, body="forbidden", content_type="application/json"),
+            },
+        )
+        _server, base = self.start_server(state)
+        success_url = "/".join(quote(segment, safe="") for segment in success)
+
+        with urlopen(f"{base}/peergos-api/v0/folder/{state.grant_id}/{success_url}?preview=true", timeout=2) as response:
+            self.assertEqual(response.read().decode("ascii"), TINY_PNG_BASE64)
+            self.assertEqual(response.headers.get_content_type(), "text/plain")
+        self.assertEqual(state.requests[-1]["segments"], success)
+        self.assertEqual(state.requests[-1]["query"], {"preview": ["true"]})
+
+        absent_url = "/".join(quote(segment, safe="") for segment in absent)
+        with self.assertRaises(HTTPError) as missing:
+            urlopen(f"{base}/peergos-api/v0/folder/{state.grant_id}/{absent_url}?preview=true", timeout=2)
+        self.assertEqual(missing.exception.code, 404)
+        missing.exception.close()
+
+        forbidden_url = "/".join(quote(segment, safe="") for segment in forbidden)
+        with self.assertRaises(HTTPError) as denied:
+            urlopen(f"{base}/peergos-api/v0/folder/{state.grant_id}/{forbidden_url}?preview=true", timeout=2)
+        self.assertEqual(denied.exception.code, 403)
+        denied.exception.close()
 
 
 @unittest.skipUnless(shutil.which("node"), "Node.js est requis pour tester le client Peergos réel")
