@@ -199,8 +199,15 @@ def snapshot_app_tree(
             raise RemovalError(f"Le type d'un répertoire a changé pendant le snapshot: {relative_parent}.")
         seen: set[str] = set()
         for entry in entries:
-            if not SAFE_REMOTE_COMPONENT.fullmatch(entry.name) or entry.name in {".", ".."}:
+            if (
+                not entry.name
+                or entry.name in {".", ".."}
+                or "/" in entry.name
+                or any(ord(char) < 32 or ord(char) == 127 for char in entry.name)
+            ):
                 raise RemovalError(f"Nom de chemin mal formé dans le snapshot: {relative_parent}.")
+            if entry.is_directory and not SAFE_REMOTE_COMPONENT.fullmatch(entry.name):
+                raise RemovalError(f"Nom de répertoire non pris en charge dans le snapshot: {relative_parent}.")
             if entry.name in seen:
                 raise RemovalError(f"Entrées ambiguës pendant le snapshot: {relative_parent}.")
             seen.add(entry.name)
@@ -357,7 +364,7 @@ def run_cleanup(
     print(
         "Comparaison avant suppression: chemin, type, taille affichée et mtime à la minute. "
         "Une modification de même taille affichée pendant la même minute peut ne pas être détectée. "
-        "Le snapshot ne contient que les entrées que `ls -l` renvoie dans cette version Peergos.",
+        "Les fichiers masqués omis par `ls -l` ne sont pas inclus dans le snapshot.",
         flush=True,
     )
     try:
