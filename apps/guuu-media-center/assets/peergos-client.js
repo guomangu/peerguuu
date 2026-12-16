@@ -7,6 +7,9 @@
   const PERSISTENT_FOLDERS_URL = `${API}/folders/?persist=true`;
   const GRANT_ID_SEPARATORS = /[\\/\u0000-\u001f\u007f]/;
   const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f]/;
+  const MAX_PREVIEW_BASE64_LENGTH = 1024 * 1024;
+  const MAX_PREVIEW_RESPONSE_BYTES = MAX_PREVIEW_BASE64_LENGTH;
+  const STRICT_BASE64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
 
   function clientError(code, status) {
     const error = new Error(code);
@@ -68,7 +71,7 @@
     return `${API}/folder/${encodedGrantId}/${encodedSegments.join("/")}`;
   }
 
-  async function getJson(path) {
+  async function getGetResponse(path, accept) {
     let response;
     try {
       response = await global.fetch(path, {
@@ -77,7 +80,7 @@
         credentials: "same-origin",
         redirect: "error",
         cache: "no-store",
-        headers: { Accept: "application/json" },
+        headers: { Accept: accept || "application/json" },
       });
     } catch (error) {
       if (error && error.name === "AbortError") {
@@ -100,14 +103,23 @@
     if (!response || !Number.isInteger(response.status) || typeof response.ok !== "boolean") {
       throw clientError("invalid_response");
     }
+    return response;
+  }
+
+  function throwHttpError(response) {
+    const codeByStatus = {
+      400: "invalid_request",
+      401: "unauthorized",
+      403: "forbidden",
+      404: "not_found_or_stale",
+    };
+    throw clientError(codeByStatus[response.status] || "http_error", response.status);
+  }
+
+  async function getJson(path) {
+    const response = await getGetResponse(path, "application/json");
     if (!response.ok) {
-      const codeByStatus = {
-        400: "invalid_request",
-        401: "unauthorized",
-        403: "forbidden",
-        404: "not_found_or_stale",
-      };
-      throw clientError(codeByStatus[response.status] || "http_error", response.status);
+      throwHttpError(response);
     }
 
     try {
@@ -115,6 +127,118 @@
     } catch (_error) {
       throw clientError("invalid_response");
     }
+  }
+
+  async function readBoundedText(response) {
+    const lengthHeader = response.headers && typeof response.headers.get === "function"
+      ? response.headers.get("Content-Length")
+      : null;
+    if (lengthHeader !== null && lengthHeader !== undefined && lengthHeader !== "") {
+      if (!/^\d+$/.test(lengthHeader) || Number(lengthHeader) > MAX_PREVIEW_RESPONSE_BYTES) {
+        return null;
+      }
+    }
+    if (!response.body || typeof response.body.getReader !== "function") return null;
+
+    const reader = response.body.getReader();
+    const chunks = [];
+    let total = 0;
+    try {
+      while (true) {
+        const result = await reader.read();
+        if (result.done) break;
+        if (!(result.value instanceof Uint8Array)) {
+          try {
+            await reader.cancel();
+          } catch (_error) {
+            // The body is already being rejected; cancellation is best effort.
+          }
+          return null;
+        }
+        total += result.value.byteLength;
+        if (total > MAX_PREVIEW_RESPONSE_BYTES) {
+          try {
+            await reader.cancel();
+          } catch (_error) {
+            // The body is already being rejected; cancellation is best effort.
+          }
+          return null;
+        }
+        chunks.push(result.value);
+      }
+    } catch (_error) {
+      throw clientError("network_error");
+    } finally {
+      try {
+        reader.releaseLock();
+      } catch (_error) {
+        // Some stream implementations release the lock when the stream closes.
+      }
+    }
+
+    if (typeof global.TextDecoder !== "function") return null;
+    const bytes = new Uint8Array(total);
+    let offset = 0;
+    for (const chunk of chunks) {
+      bytes.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    try {
+      return new global.TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    } catch (_error) {
+      return null;
+    }
+  }
+
+  function canonicalBase64(value) {
+    if (
+      typeof value !== "string" ||
+      value.length === 0 ||
+      value.length > MAX_PREVIEW_BASE64_LENGTH ||
+      value.length % 4 !== 0 ||
+      !STRICT_BASE64.test(value)
+    ) {
+      return null;
+    }
+    try {
+      const binary = global.atob(value);
+      if (global.btoa(binary) !== value) return null;
+      return binary;
+    } catch (_error) {
+      return null;
+    }
+  }
+
+  function imageMimeFromSignature(binary) {
+    const byte = (index) => binary.charCodeAt(index);
+    if (
+      binary.length >= 24 &&
+      byte(0) === 0x89 && byte(1) === 0x50 && byte(2) === 0x4e && byte(3) === 0x47 &&
+      byte(4) === 0x0d && byte(5) === 0x0a && byte(6) === 0x1a && byte(7) === 0x0a &&
+      byte(12) === 0x49 && byte(13) === 0x48 && byte(14) === 0x44 && byte(15) === 0x52
+    ) {
+      return "image/png";
+    }
+    if (binary.length >= 4 && byte(0) === 0xff && byte(1) === 0xd8 && byte(2) === 0xff) {
+      return "image/jpeg";
+    }
+    if (
+      binary.length >= 12 &&
+      byte(0) === 0x52 && byte(1) === 0x49 && byte(2) === 0x46 && byte(3) === 0x46 &&
+      byte(8) === 0x57 && byte(9) === 0x45 && byte(10) === 0x42 && byte(11) === 0x50
+    ) {
+      const riffSize = byte(4) + (byte(5) << 8) + (byte(6) << 16) + (byte(7) << 24);
+      if ((riffSize >>> 0) === binary.length - 8) return "image/webp";
+    }
+    return null;
+  }
+
+  function dataUriFromPreviewBase64(base64) {
+    const binary = canonicalBase64(base64);
+    if (!binary) return null;
+    const mime = imageMimeFromSignature(binary);
+    if (!mime) return null;
+    return `data:${mime};base64,${base64}`;
   }
 
   function normalizeGrants(value) {
@@ -202,6 +326,16 @@
     return { files, subFolders };
   }
 
+  async function getPreview(grantId, pathSegments) {
+    const path = `${folderUrl(grantId, pathSegments, true)}?preview=true`;
+    const response = await getGetResponse(path, "text/plain");
+    if (response.status === 404) return null;
+    if (!response.ok) throwHttpError(response);
+    const text = await readBoundedText(response);
+    if (text === null) return null;
+    return dataUriFromPreviewBase64(text);
+  }
+
   function mediaUrl(grantId, pathSegments) {
     return folderUrl(grantId, pathSegments, true);
   }
@@ -238,6 +372,7 @@
     requestPersistentFolders,
     listFolder,
     mediaUrl,
+    getPreview,
     toUserMessage,
   });
 })(window);
