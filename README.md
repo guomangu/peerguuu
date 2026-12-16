@@ -16,7 +16,14 @@ Le compte `peerguuu` déjà créé se connecte au provisionneur pour importer le
 
 Le paquet installable Peergos est construit depuis `apps/guuu-media-center/`. `peergos-apps/` est un répertoire de staging généré, ignoré par Git et monté en lecture seule dans le conteneur sous le chemin d'applications attendu par Peergos. Il ne constitue pas une source de code à modifier.
 
-Le provisionneur n'importe et ne met à jour que GUUU Media Center. Le retrait des sources d'applications communautaires de ce dépôt ne désinstalle aucune application déjà présente dans le compte Peergos et ne modifie ni ne nettoie `peergos-data/`. Les applications personnelles installées dans Peergos restent sous le contrôle du compte.
+Le provisionneur n'importe et ne met à jour que GUUU Media Center; il ne désinstalle aucune application. Pour retirer ponctuellement les applications tierces installées dans le compte Peergos, utiliser l'utilitaire séparé `remove_third_party_apps.py` :
+
+```bash
+python3 remove_third_party_apps.py
+python3 remove_third_party_apps.py --apply
+```
+
+Sans option, il affiche l'inventaire et l'aperçu des suppressions sans mutation. La suppression récursive ne s'exécute qu'avec `--apply`, puis après confirmation interactive. Ce script n'est jamais appelé par le service ni par le provisionneur. Inspecter l'inventaire avant d'autoriser l'opération. `peergos-data/` reste inchangé et hors périmètre de cet utilitaire.
 
 Le paquet utilise l'isolation et les autorisations Peergos; la bibliothèque média n'est accessible qu'après sélection/approbation d'un dossier par l'utilisateur. Voir [la documentation Peergos sur les applications](https://book.peergos.org/features/apps.html).
 
