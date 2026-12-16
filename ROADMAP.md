@@ -2,11 +2,13 @@
 
 _Dernière mise à jour : 2026-12-16_
 
-Cette page contient les objectifs ouverts du module GUUU Media Center. Le cahier des charges complet et la maquette sont dans ce dépôt. Le jalon Architecture & stockage privé est intégré; sa preuve est dans Git.
+Cette page contient les objectifs ouverts du module GUUU Media Center. Le cahier des charges complet et la maquette sont dans ce dépôt. Le jalon Architecture & stockage privé et le retrait des modules tiers sont terminés.
 
-- [ ] **Retirer les modules tiers (`IN_PROGRESS`)** — Le nettoyage local, l’outil ponctuel en aperçu par défaut et ses tests sont intégrés. Avant toute suppression réelle, le coordinateur doit refaire l’aperçu live et comparer les IDs visibles; aucun worker n’a lancé `--apply`. L’outil ne cible que les IDs directs non-GUUU et non vides sous `/{username}/.apps`, compare le snapshot récursif visible (chemins, types, taille affichée, mtime à la minute), reconnecte après chaque `rm`, puis vérifie l’absence exacte du chemin. Limites: `ls -l` omet les fichiers masqués, les métadonnées sont arrondies, et les répertoires imbriqués avec espaces arrêtent le traitement car le parseur CLI Peergos sépare sur whitespace. Ne pas toucher à `peergos-data/` ni exécuter au démarrage du service.
-- [ ] **Outils locaux facultatifs (`PENDING`)** — Préparer des fiches publiques avec aperçu, consentement et attributions; étudier le compagnon SLC séparé sans contourner le bac à sable. En pause jusqu’à la fin du nettoyage.
-- [ ] **Application Peergos complète (`PENDING`)** — Galerie récursive, vues galerie/liste, fiches, lecteur natif et commandes GUUU responsive/accessibles.
-- [ ] **Intégration, QA et distribution (`PENDING`)** — Tests automatisés et exploratoires, paquet et procédure de mise à jour/retrait, matrice d’essais avec preuves et appareils indisponibles explicitement marqués.
+- [ ] **Lot A — paquet Peergos et parcours minimum (`IN_PROGRESS`)** — Créer `apps/guuu-media-center/` avec manifeste et assets, intégration au provisionneur, sélection d’une racine accordée, listing réel, ouverture d’un média et lecture native HTML5. Garder l’application autonome, sans requêtes externes ni copie complète des médias. Tester sur mocks et navigateur local; ne pas installer sur l’instance publique pendant ce jalon.
+- [ ] **Lot B — bibliothèque et navigation (`PENDING`)** — Construire les vues Galerie/Liste, les rangées mixtes par dossier, la recherche, les fiches et le retour accessible, selon la maquette et le cahier.
+- [ ] **Lot C — progression et robustesse média (`PENDING`)** — Persister préférences/progression dans les données privées GUUU; gérer révocation, erreurs, plages natives, pistes disponibles et reprise sans perdre l’état de pause.
+- [ ] **Outil local facultatif (`PENDING`)** — Préparer les métadonnées avec consentement avant réseau, attribution et import sans modifier les originaux.
+- [ ] **Diffusion facultative (`PENDING`)** — Prototyper le compagnon/adaptateur SLC séparément; laisser l’action désactivée jusqu’à validation de l’échange autorisé et d’un récepteur réel.
+- [ ] **QA et distribution (`PENDING`)** — Automatiser les contrats et parcours; faire la revue BrowserOS responsive/accessibilité; fournir la matrice, le paquet reproductible et les limites non testées.
 
-`swarm_tools` n’étant pas exposé dans la session, ces jalons sont consignés dans ce fichier; aucun enregistrement équivalent dans `state/swarm.db` n’a pu être créé.
+Jalons terminés : 2 (architecture/stockage privé, retrait des modules tiers). `swarm_tools` n’étant pas exposé dans la session, aucun état équivalent dans `state/swarm.db` n’a pu être créé.
