@@ -3,17 +3,22 @@
 from __future__ import annotations
 
 import json
+import io
 import os
+import shutil
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT))
 
+import provision_apps  # noqa: E402
 from provision_apps import (  # noqa: E402
     ProvisionError,
     local_app_manifest,
@@ -67,6 +72,17 @@ class LocalAppPackageTests(unittest.TestCase):
                 client.remote_version = "1.2.0"
             return "Successfully uploaded"
         self.fail(f"Unexpected fake Peergos CLI command: {command}")
+
+    def create_project_with_local_source(self, root: Path) -> tuple[Path, Path, Path]:
+        source = root / "apps" / "guuu-media-center"
+        source.parent.mkdir(parents=True)
+        shutil.copytree(self.app_dir, source)
+        package = root / "peergos-apps" / "guuu-media-center"
+        private_data = package / "data"
+        private_data.mkdir(parents=True)
+        marker = private_data / "preserve.txt"
+        marker.write_text("private marker", encoding="utf-8")
+        return source, package, marker
 
     def test_sync_uploads_assets_then_manifest_without_app_data(self) -> None:
         (self.app_dir / "assets" / "app.js").write_text("// app", encoding="utf-8")
@@ -156,6 +172,121 @@ class LocalAppPackageTests(unittest.TestCase):
         import_path = root / "peergos-apps" / "import" / "guuumediacenter"
         self.assertTrue(import_path.is_symlink())
         self.assertEqual(import_path.resolve(), (root / "peergos-apps" / "guuu-media-center").resolve())
+
+    def test_prepare_relabels_copied_assets_then_manifest_before_login_and_skips_data(self) -> None:
+        root = Path(self.temp_dir.name) / "selinux-order-project"
+        _source, package, marker = self.create_project_with_local_source(root)
+        events: list[tuple[str, object]] = []
+        real_relabel = provision_apps.relabel_local_app_staging
+
+        def fake_run(command: list[str], **_kwargs: object) -> SimpleNamespace:
+            events.append(("chcon", command))
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+        def relabel_after_copy(staging_dir: Path) -> None:
+            events.append(("relabel", staging_dir))
+            self.assertEqual(staging_dir, package)
+            self.assertTrue((staging_dir / "assets" / "index.html").is_file())
+            self.assertTrue((staging_dir / "peergos-app.json").is_file())
+            self.assertTrue((root / "peergos-apps" / "import" / "guuumediacenter").is_symlink())
+            self.assertEqual(marker.read_text(encoding="utf-8"), "private marker")
+            real_relabel(staging_dir, which=lambda _name: "/fake/chcon", run=fake_run)
+
+        def read_environment() -> dict[str, str]:
+            events.append(("read_env", None))
+            return {"PEERGOS_ADMIN_USERNAME": "synthetic"}
+
+        class FakeLoginChild:
+            def close(self) -> None:
+                events.append(("close", None))
+
+        def login(_values: dict[str, str]) -> FakeLoginChild:
+            events.append(("login", None))
+            return FakeLoginChild()
+
+        def install(_values: dict[str, str], _client: FakeLoginChild, _apps: object) -> None:
+            events.append(("install", None))
+
+        with (
+            patch("provision_apps.ROOT", root),
+            patch("provision_apps.selinux_is_active", return_value=True),
+            patch("provision_apps.relabel_local_app_staging", side_effect=relabel_after_copy),
+            patch("provision_apps.read_env", side_effect=read_environment),
+            patch("provision_apps.login", side_effect=login),
+            patch("provision_apps.install_apps", side_effect=install),
+            redirect_stdout(io.StringIO()),
+        ):
+            self.assertEqual(provision_apps.main(), 0)
+
+        relabel_index = next(index for index, (kind, _value) in enumerate(events) if kind == "relabel")
+        read_index = next(index for index, (kind, _value) in enumerate(events) if kind == "read_env")
+        login_index = next(index for index, (kind, _value) in enumerate(events) if kind == "login")
+        self.assertLess(relabel_index, read_index)
+        self.assertLess(read_index, login_index)
+        chcon_commands = [value for kind, value in events if kind == "chcon"]
+        self.assertEqual(
+            chcon_commands,
+            [
+                ["/fake/chcon", "-Rt", "container_file_t", str(package / "assets")],
+                ["/fake/chcon", "-Rt", "container_file_t", str(package / "peergos-app.json")],
+            ],
+        )
+        self.assertTrue(all("data" not in Path(command[-1]).parts for command in chcon_commands))
+        self.assertEqual(marker.read_text(encoding="utf-8"), "private marker")
+
+    def test_selinux_inactive_skips_chcon(self) -> None:
+        package = Path(self.temp_dir.name) / "inactive-package"
+        (package / "assets").mkdir(parents=True)
+        (package / "peergos-app.json").write_text("{}", encoding="utf-8")
+        run_calls: list[list[str]] = []
+
+        def fake_run(command: list[str], **_kwargs: object) -> SimpleNamespace:
+            run_calls.append(command)
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+        with patch("provision_apps.selinux_is_active", return_value=False) as active:
+            provision_apps.relabel_local_app_staging(package, which=lambda _name: None, run=fake_run)
+
+        active.assert_called_once()
+        self.assertEqual(run_calls, [])
+
+    def test_active_selinux_chcon_missing_or_failed_stops_main_before_login_and_preserves_data(self) -> None:
+        scenarios = (
+            ("missing", None, 0, ""),
+            ("failed", "/fake/chcon", 1, "permission denied"),
+        )
+        for label, chcon_path, return_code, stderr in scenarios:
+            with self.subTest(label=label):
+                root = Path(self.temp_dir.name) / f"selinux-failure-{label}"
+                _source, package, marker = self.create_project_with_local_source(root)
+                real_relabel = provision_apps.relabel_local_app_staging
+                commands: list[list[str]] = []
+
+                def fake_run(command: list[str], **_kwargs: object) -> SimpleNamespace:
+                    commands.append(command)
+                    return SimpleNamespace(returncode=return_code, stdout="", stderr=stderr)
+
+                def relabel_with_fake_chcon(staging_dir: Path) -> None:
+                    real_relabel(staging_dir, which=lambda _name: chcon_path, run=fake_run)
+
+                read_env = Mock(return_value={})
+                login = Mock()
+                errors = io.StringIO()
+                with (
+                    patch("provision_apps.ROOT", root),
+                    patch("provision_apps.selinux_is_active", return_value=True),
+                    patch("provision_apps.relabel_local_app_staging", side_effect=relabel_with_fake_chcon),
+                    patch("provision_apps.read_env", read_env),
+                    patch("provision_apps.login", login),
+                    redirect_stderr(errors),
+                ):
+                    self.assertEqual(provision_apps.main(), 1)
+
+                read_env.assert_not_called()
+                login.assert_not_called()
+                self.assertIn("chcon", errors.getvalue().lower())
+                self.assertEqual(marker.read_text(encoding="utf-8"), "private marker")
+                self.assertTrue(all("data" not in Path(command[-1]).parts for command in commands))
 
 
 class FakePeergosCLI:
