@@ -17,7 +17,7 @@ import sys
 import termios
 import time
 from pathlib import Path
-from typing import Pattern
+from typing import Any, Callable, Pattern
 
 from peerguuu import ROOT, SetupError, read_env, required
 
@@ -39,6 +39,94 @@ MISSING_REMOTE = "Could not find remote specified remote path"
 
 class ProvisionError(RuntimeError):
     pass
+
+
+def selinux_is_active(
+    *,
+    which: Callable[[str], str | None] | None = None,
+    run: Callable[..., Any] | None = None,
+) -> bool:
+    """Detect active SELinux without changing host or container state."""
+    which = which or shutil.which
+    run = run or subprocess.run
+    probe = which("selinuxenabled")
+    if probe:
+        try:
+            result = run([probe], capture_output=True, text=True, check=False)
+        except (OSError, subprocess.SubprocessError):
+            result = None
+        if result is not None:
+            if result.returncode == 0:
+                return True
+            if result.returncode == 1:
+                return False
+
+    probe = which("getenforce")
+    if probe:
+        try:
+            result = run([probe], capture_output=True, text=True, check=False)
+        except (OSError, subprocess.SubprocessError):
+            result = None
+        if result is not None and result.returncode == 0:
+            mode = (result.stdout or "").strip().casefold()
+            if mode in {"enforcing", "permissive"}:
+                return True
+            if mode == "disabled":
+                return False
+            raise ProvisionError("Impossible de déterminer l’état SELinux avec getenforce.")
+
+    for enforce_path in (Path("/sys/fs/selinux/enforce"), Path("/selinux/enforce")):
+        try:
+            mode = enforce_path.read_text(encoding="ascii").strip()
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            raise ProvisionError("Impossible de déterminer l’état SELinux.") from exc
+        if mode in {"0", "1"}:
+            # SELinux remains active in permissive mode (enforce=0).
+            return True
+        raise ProvisionError("Impossible de déterminer l’état SELinux depuis selinuxfs.")
+    return False
+
+
+def relabel_local_app_staging(
+    staging_dir: Path,
+    *,
+    which: Callable[[str], str | None] | None = None,
+    run: Callable[..., Any] | None = None,
+) -> None:
+    """Label only copied package content, never a package's private data/."""
+    which = which or shutil.which
+    run = run or subprocess.run
+    if not selinux_is_active(which=which, run=run):
+        return
+    chcon = which("chcon")
+    if not chcon:
+        raise ProvisionError("SELinux est actif, mais la commande chcon est introuvable.")
+
+    if staging_dir.is_symlink() or not staging_dir.is_dir():
+        raise ProvisionError("Le staging du paquet GUUU est invalide pour le relabel SELinux.")
+    managed_paths = (
+        (staging_dir / "assets", "directory"),
+        (staging_dir / "peergos-app.json", "file"),
+    )
+    for path, kind in managed_paths:
+        valid_type = path.is_dir() if kind == "directory" else path.is_file()
+        if path.is_symlink() or not valid_type:
+            raise ProvisionError(f"Impossible de relabelliser le paquet GUUU: {path.name} absent ou invalide.")
+        try:
+            result = run(
+                [chcon, "-Rt", "container_file_t", str(path)],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise ProvisionError(f"Échec du relabel SELinux de {path.name}.") from exc
+        if result.returncode != 0:
+            detail = ((result.stderr or result.stdout) or "").strip()
+            suffix = f" ({detail})" if detail else ""
+            raise ProvisionError(f"Échec du relabel SELinux de {path.name}{suffix}.")
 
 
 class PtyProcess:
@@ -203,6 +291,7 @@ def prepare_local_app_sources() -> dict[str, tuple[str, list[str]]]:
         raise ProvisionError("Le répertoire d’import communautaire est invalide.")
     import_dir.mkdir(parents=True, exist_ok=True)
     prepared: dict[str, tuple[str, list[str]]] = {}
+    staged_packages: list[Path] = []
     for folder_name, source in available:
         if source.is_symlink() or not source.is_dir():
             raise ProvisionError(f"Source locale invalide: {folder_name}.")
@@ -239,6 +328,9 @@ def prepare_local_app_sources() -> dict[str, tuple[str, list[str]]]:
         else:
             import_link.symlink_to(expected_link, target_is_directory=True)
         prepared[folder_name] = (version, copied)
+        staged_packages.append(destination)
+    for staging_dir in staged_packages:
+        relabel_local_app_staging(staging_dir)
     return prepared
 
 
