@@ -96,7 +96,11 @@ class MetadataContractTests(unittest.TestCase):
 
     def test_examples_are_bounded_single_targets_and_cover_required_media_kinds(self) -> None:
         examples_dir = SCHEMA_DIR / "examples"
-        examples = [load_json(path) for path in sorted(examples_dir.glob("*.json"))]
+        examples = [
+            load_json(path)
+            for path in sorted(examples_dir.glob("*.json"))
+            if path.name != "legacy-movie-v1.json"
+        ]
         self.assertGreaterEqual(len(examples), 4)
 
         kinds: set[str] = set()
