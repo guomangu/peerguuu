@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>GUUU — Ma médiathèque</title>
+  <link rel="stylesheet" href="styles.css">
+  <script defer src="peergos-client.js"></script>
+  <script defer src="app-ui.js"></script>
+</head>
+<body>
+  <a class="skip-link" href="#main-content">Aller à la médiathèque</a>
+
+  <div class="app-shell">
+    <aside class="sidebar" id="sidebar" aria-label="Bibliothèques Peergos">
+      <a class="brand" href="#main-content" aria-label="GUUU, médiathèque">
+        <span aria-hidden="true">GUUU</span>
+      </a>
+
+      <div class="sidebar-section">
+        <h2 class="sidebar-heading">Mes bibliothèques</h2>
+        <ul class="root-list" id="root-list" aria-label="Dossiers autorisés"></ul>
+        <button class="sidebar-add" id="choose-root-sidebar" type="button">
+          <span class="icon-plus" aria-hidden="true">＋</span>
+          <span>Choisir un dossier</span>
+        </button>
+      </div>
+
+      <div class="sidebar-note" id="sidebar-note">
+        <span class="status-dot" aria-hidden="true"></span>
+        <span>Vos fichiers restent dans Peergos</span>
+      </div>
+    </aside>
+
+    <div class="workspace">
+      <header class="topbar">
+        <button class="icon-button menu-toggle" id="menu-toggle" type="button"
+                aria-label="Ouvrir les bibliothèques" aria-controls="sidebar" aria-expanded="false">
+          <span aria-hidden="true">☰</span>
+        </button>
+
+        <div class="title-block">
+          <p class="eyebrow">GUUU</p>
+          <h1>Ma médiathèque</h1>
+        </div>
+
+        <div class="topbar-actions">
+          <div class="view-switch" role="group" aria-label="Présentation des fichiers">
+            <button class="view-button is-selected" id="view-gallery" type="button" aria-pressed="true">
+              <span aria-hidden="true">▦</span><span class="view-label">Galerie</span>
+            </button>
+            <button class="view-button" id="view-list" type="button" aria-pressed="false">
+              <span aria-hidden="true">☷</span><span class="view-label">Liste</span>
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <main class="main-content" id="main-content" tabindex="-1">
+        <p class="screen-reader-status" id="global-status" role="status" aria-live="polite" aria-atomic="true"></p>
+
+        <section class="state-panel loading-panel" id="loading-panel" aria-labelledby="loading-title">
+          <span class="loading-mark" aria-hidden="true"></span>
+          <h2 id="loading-title">Chargement de vos bibliothèques</h2>
+          <p>Vérification des dossiers autorisés dans Peergos…</p>
+        </section>
+
+        <section class="state-panel welcome-panel" id="welcome-panel" aria-labelledby="welcome-title" hidden>
+          <div class="welcome-icon" aria-hidden="true">▱</div>
+          <p class="eyebrow">VOTRE ESPACE PRIVÉ</p>
+          <h2 id="welcome-title">Choisir un dossier</h2>
+          <p>Autorisez un dossier Peergos pour parcourir et lire vos médias dans GUUU.</p>
+          <button class="primary-button" id="choose-root-main" type="button">
+            <span aria-hidden="true">＋</span> Choisir un dossier
+          </button>
+          <p class="privacy-hint">La médiathèque utilise uniquement les dossiers que vous autorisez.</p>
+        </section>
+
+        <section class="state-panel error-panel" id="error-panel" aria-labelledby="error-title" hidden>
+          <div class="error-icon" aria-hidden="true">!</div>
+          <h2 id="error-title">Impossible de charger la médiathèque</h2>
+          <p id="error-message">Vérifiez votre accès Peergos et réessayez.</p>
+          <button class="secondary-button" id="retry-button" type="button">Réessayer</button>
+        </section>
+
+        <section class="library-panel" id="library-panel" aria-labelledby="listing-title" hidden>
+          <nav class="breadcrumbs" aria-label="Emplacement actuel">
+            <ol id="breadcrumb-list"></ol>
+          </nav>
+
+          <div class="directory-heading">
+            <div class="directory-title-wrap">
+              <span class="directory-icon" aria-hidden="true">▱</span>
+              <div>
+                <p class="eyebrow" id="root-eyebrow">BIBLIOTHÈQUE</p>
+                <h2 id="listing-title" tabindex="-1">Dossier</h2>
+              </div>
+            </div>
+            <button class="secondary-button compact-button" id="choose-root-inline" type="button" aria-label="Ajouter un dossier">
+              <span aria-hidden="true">＋</span> Ajouter un dossier
+            </button>
+          </div>
+
+          <div class="directory-toolbar">
+            <p class="directory-summary" id="directory-summary">Contenu du dossier autorisé</p>
+            <label class="search-box inline-search" for="search-inline">
+              <span class="search-icon" aria-hidden="true">⌕</span>
+              <span class="visually-hidden">Rechercher dans le dossier</span>
+              <input id="search-inline" type="search" placeholder="Rechercher dans ce dossier" autocomplete="off">
+            </label>
+          </div>
+
+          <div class="inline-status" id="listing-status" hidden>
+            <p id="listing-status-message" role="status" aria-live="polite" aria-atomic="true"></p>
+            <button class="secondary-button compact-button" id="retry-listing" type="button" hidden>Réessayer</button>
+          </div>
+          <div class="entry-list gallery-grid" id="entry-list" aria-label="Contenu du dossier"></div>
+          <div class="directory-empty" id="directory-empty" hidden>
+            <span aria-hidden="true">▱</span>
+            <h3 id="directory-empty-title">Ce dossier est vide</h3>
+            <p id="directory-empty-copy">Les éléments que vous autorisez apparaîtront ici.</p>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <div class="scrim" id="sidebar-scrim" hidden></div>
+
+  <dialog class="player-dialog" id="player-dialog" aria-labelledby="player-title">
+    <div class="player-header">
+      <div>
+        <p class="eyebrow" id="player-kind-label">LECTURE LOCALE</p>
+        <h2 id="player-title">Média</h2>
+      </div>
+      <button class="icon-button close-player" id="close-player" type="button" aria-label="Fermer le lecteur">
+        <span aria-hidden="true">×</span>
+      </button>
+    </div>
+    <div class="player-stage" id="player-stage">
+      <video id="video-player" controls playsinline preload="metadata" aria-label="Lecteur vidéo" hidden></video>
+      <audio id="audio-player" controls preload="metadata" aria-label="Lecteur audio" hidden></audio>
+      <img id="image-player" alt="" hidden>
+      <div class="player-loading" id="player-loading" role="status" aria-live="polite" hidden>
+        <span class="loading-mark" aria-hidden="true"></span>
+        <span>Ouverture du média…</span>
+      </div>
+      <div class="player-message" id="player-message" hidden>
+        <p id="player-message-text" role="status" aria-live="polite" aria-atomic="true"></p>
+        <button class="secondary-button compact-button" id="retry-media" type="button" hidden>Réessayer la lecture</button>
+      </div>
+    </div>
+  </dialog>
+
+  <noscript>
+    <p class="noscript-message">GUUU Media Center a besoin de JavaScript pour afficher les dossiers autorisés dans Peergos.</p>
+  </noscript>
+</body>
+</html>
