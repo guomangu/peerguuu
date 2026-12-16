@@ -19,6 +19,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 APP_ROOT = PROJECT_ROOT / "apps" / "guuu-media-center"
 ASSETS_ROOT = APP_ROOT / "assets"
 PEERGOS_CLIENT = ASSETS_ROOT / "peergos-client.js"
+APP_UI = ASSETS_ROOT / "app-ui.js"
 sys.path.insert(0, str(PROJECT_ROOT))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -78,6 +79,9 @@ class MediaCenterPackageTests(unittest.TestCase):
 
         html_path = ASSETS_ROOT / "index.html"
         self.assertTrue(html_path.is_file())
+        ui_source = (ASSETS_ROOT / "app-ui.js").read_text(encoding="utf-8")
+        self.assertNotRegex(ui_source, r"\bfetch\s*\(", "l’UI ne télécharge pas les octets média")
+        self.assertNotRegex(ui_source, r"\b(?:Blob|createObjectURL|XMLHttpRequest)\b")
         parser = ResourceReferenceParser()
         parser.feed(html_path.read_text(encoding="utf-8"))
         references = list(parser.references)
@@ -150,6 +154,7 @@ class SyntheticPeergosPreviewTests(unittest.TestCase):
             urlopen(Request(self.base + "/peergos-api/v0/data/anything", data=b"{}", method="POST"), timeout=2)
         self.assertEqual(error.exception.code, 405)
         self.assertEqual(error.exception.read(), b'{"error": "preview-is-read-only"}')
+        error.exception.close()
 
 
 @unittest.skipUnless(shutil.which("node"), "Node.js est requis pour tester le client Peergos réel")
@@ -261,6 +266,232 @@ const setResponse = (status, body) => { responsePlan = { status, body }; };
             check=False,
         )
         self.assertEqual(result.returncode, 0, f"Node VM failure:\n{result.stdout}\n{result.stderr}")
+
+
+@unittest.skipUnless(shutil.which("node"), "Node.js est requis pour tester l’UI dans une VM")
+class PeergosUiRuntimeTests(unittest.TestCase):
+    def run_ui_scenario(self, mode: str) -> None:
+        self.assertTrue(PEERGOS_CLIENT.is_file())
+        self.assertTrue(APP_UI.is_file(), "app-ui.js doit être synchronisé avant ce test")
+        node_driver = r"""
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const vm = require("node:vm");
+
+const clientPath = process.argv[1];
+const uiPath = process.argv[2];
+const mode = process.argv[3];
+const ids = [
+  "root-list", "sidebar", "sidebar-note", "menu-toggle", "sidebar-scrim",
+  "choose-root-sidebar", "choose-root-main", "choose-root-inline", "loading-panel",
+  "welcome-panel", "error-panel", "library-panel", "global-status", "error-message",
+  "retry-button", "breadcrumb-list", "root-eyebrow", "listing-title", "directory-summary",
+  "search-inline", "entry-list", "directory-empty", "directory-empty-title", "directory-empty-copy",
+  "listing-status", "listing-status-message", "retry-listing", "view-gallery", "view-list",
+  "player-dialog", "player-title", "player-kind-label", "close-player", "player-loading",
+  "player-message", "player-message-text", "retry-media", "video-player", "audio-player", "image-player",
+];
+
+class FakeElement {
+  constructor(tagName, ownerDocument) {
+    this.tagName = tagName.toUpperCase();
+    this.ownerDocument = ownerDocument;
+    this.children = [];
+    this.attributes = Object.create(null);
+    this.listeners = new Map();
+    this.className = "";
+    this.value = "";
+    this.hidden = false;
+    this.disabled = false;
+    this.open = false;
+    this.textContent = "";
+    this.isConnected = true;
+    this.pauseCalls = 0;
+    this.loadCalls = 0;
+    this.srcAssignments = [];
+    this.classList = {
+      add: (...names) => names.forEach((name) => this.setClass(name, true)),
+      remove: (...names) => names.forEach((name) => this.setClass(name, false)),
+      contains: (name) => this.classTokens().includes(name),
+      toggle: (name, force) => {
+        const enabled = force === undefined ? !this.classList.contains(name) : Boolean(force);
+        this.setClass(name, enabled);
+        return enabled;
+      },
+    };
+  }
+  classTokens() { return this.className.split(/\s+/).filter(Boolean); }
+  setClass(name, enabled) {
+    const tokens = new Set(this.classTokens());
+    if (enabled) tokens.add(name); else tokens.delete(name);
+    this.className = [...tokens].join(" ");
+  }
+  append(...nodes) { nodes.forEach((node) => { node.parentElement = this; this.children.push(node); }); }
+  appendChild(node) { this.append(node); return node; }
+  replaceChildren(...nodes) { this.children = []; this.append(...nodes); }
+  setAttribute(name, value) { this.attributes[name] = String(value); }
+  getAttribute(name) { return Object.hasOwn(this.attributes, name) ? this.attributes[name] : null; }
+  removeAttribute(name) { delete this.attributes[name]; if (name === "src") this._src = ""; }
+  addEventListener(type, callback, options) {
+    const listeners = this.listeners.get(type) || [];
+    listeners.push({ callback, once: Boolean(options && options.once) });
+    this.listeners.set(type, listeners);
+  }
+  async dispatch(type, extra = {}) {
+    const listeners = this.listeners.get(type) || [];
+    const pending = [];
+    for (const listener of [...listeners]) {
+      const result = listener.callback({ target: this, preventDefault() {}, ...extra });
+      if (result && typeof result.then === "function") pending.push(result);
+      if (listener.once) this.listeners.set(type, (this.listeners.get(type) || []).filter((item) => item !== listener));
+    }
+    await Promise.all(pending);
+  }
+  querySelector(selector) {
+    if (selector === "span:last-child") return this.children.at(-1) || null;
+    return null;
+  }
+  querySelectorAll() { return []; }
+  focus() { this.ownerDocument.activeElement = this; }
+  pause() { this.pauseCalls += 1; }
+  load() { this.loadCalls += 1; }
+  showModal() { this.open = true; }
+  close() { this.open = false; void this.dispatch("close"); }
+  set src(value) { this._src = String(value); this.attributes.src = this._src; this.srcAssignments.push(this._src); }
+  get src() { return this._src || ""; }
+}
+
+const document = {
+  readyState: "complete",
+  hidden: false,
+  activeElement: null,
+  listeners: new Map(),
+  elements: new Map(),
+  addEventListener(type, callback) {
+    const listeners = this.listeners.get(type) || [];
+    listeners.push(callback);
+    this.listeners.set(type, listeners);
+  },
+  getElementById(id) { return this.elements.get(id) || null; },
+  createElement(tagName) { return new FakeElement(tagName, this); },
+};
+for (const id of ids) document.elements.set(id, new FakeElement(id === "audio-player" ? "audio" : id === "video-player" ? "video" : "div", document));
+document.body = new FakeElement("body", document);
+document.elements.get("sidebar-note").append(document.createElement("span"), document.createElement("span"));
+
+const calls = [];
+let grantReads = 0;
+const grantId = "preview-root";
+const location = new URL("http://preview.local/apps/guuu-media-center/assets/index.html");
+function response(status, body, url) {
+  return { status, ok: status >= 200 && status < 300, url, json: async () => body };
+}
+const window = {
+  document,
+  location,
+  requestAnimationFrame(callback) { callback(); },
+  matchMedia() { return { matches: false }; },
+  addEventListener() {},
+  fetch: async (url, options) => {
+    calls.push({ url, options });
+    if (url === "/peergos-api/v0/grants/") {
+      grantReads += 1;
+      const revoked = mode === "revoked" && grantReads > 1;
+      const grant = revoked
+        ? { grantId, persist: true, write: false, granted: 100, stale: true }
+        : { grantId, path: "/Private Library", persist: true, write: false, granted: 100, stale: false };
+      return response(200, [grant], `${location.origin}${url}`);
+    }
+    if (url === `/peergos-api/v0/folder/${grantId}/`) {
+      return response(200, { files: ["Sample Audio.wav"], subFolders: [] }, `${location.origin}${url}`);
+    }
+    throw new Error(`Unexpected mock request: ${url}`);
+  },
+};
+const context = { window, URL };
+vm.runInNewContext(fs.readFileSync(clientPath, "utf8"), context);
+vm.runInNewContext(fs.readFileSync(uiPath, "utf8"), context);
+const byId = (id) => document.getElementById(id);
+const waitFor = async (predicate) => {
+  for (let attempt = 0; attempt < 40; attempt += 1) {
+    if (predicate()) return;
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  assert.fail("Timed out waiting for synthetic UI state");
+};
+
+(async () => {
+  await waitFor(() => byId("entry-list").children.length === 1);
+  assert.equal(grantReads, 1, "le démarrage doit lire les grants une fois");
+  assert.deepEqual(calls.map((call) => call.url), [
+    "/peergos-api/v0/grants/",
+    `/peergos-api/v0/folder/${grantId}/`,
+  ]);
+  assert.ok(calls.every((call) => call.options.method === "GET"));
+
+  await byId("entry-list").children[0].dispatch("click");
+  const audio = byId("audio-player");
+  const expectedMediaUrl = `${location.origin}/peergos-api/v0/folder/${grantId}/Sample%20Audio.wav`;
+  assert.equal(audio.src, expectedMediaUrl, "le lecteur natif reçoit directement l’URL du grant");
+  assert.deepEqual(audio.srcAssignments, [expectedMediaUrl]);
+  assert.equal(byId("player-dialog").open, true);
+  assert.equal(calls.length, 2, "la construction de l’URL média ne télécharge pas le média");
+
+  await audio.dispatch("error");
+  await waitFor(() => grantReads === 2);
+
+  if (mode === "revoked") {
+    await waitFor(() => byId("welcome-panel").hidden === false);
+    assert.equal(grantReads, 2, "une seule relecture des grants après erreur média");
+    assert.equal(byId("player-dialog").open, false, "le lecteur est fermé après révocation");
+    assert.equal(audio.hidden, true);
+    assert.equal(audio.src, "", "la source média est retirée");
+    assert.ok(audio.pauseCalls > 0);
+    assert.ok(audio.loadCalls >= 3, "la ressource du lecteur est invalidée après révocation");
+    assert.equal(byId("entry-list").children.length, 0, "les entrées dérivées sont effacées");
+    assert.equal(byId("breadcrumb-list").children.length, 0);
+    assert.equal(byId("listing-title").textContent, "Dossier");
+    assert.equal(byId("search-inline").value, "");
+    assert.equal(byId("retry-media").hidden, true);
+    assert.match(byId("global-status").textContent, /autorisation n’est plus active/i);
+  } else {
+    assert.equal(mode, "active");
+    await waitFor(() => byId("retry-media").hidden === false);
+    assert.equal(grantReads, 2, "un seul contrôle de grant après erreur média");
+    assert.equal(byId("player-dialog").open, true, "le lecteur reste ouvert si le grant est actif");
+    assert.equal(audio.src, "", "aucune nouvelle lecture n’est lancée automatiquement");
+    assert.equal(audio.hidden, true);
+    assert.match(byId("player-message-text").textContent, /Fichier absent ou format incompatible/i);
+    assert.equal(calls.length, 3, "aucune requête média ou retry automatique");
+
+    await byId("retry-media").dispatch("click");
+    await waitFor(() => audio.src === expectedMediaUrl && audio.srcAssignments.length === 2);
+    assert.equal(grantReads, 2);
+    assert.equal(calls.length, 3, "la reprise manuelle réutilise l’URL native sans fetch/blob");
+  }
+
+  assert.ok(calls.every((call) => call.url.startsWith("/peergos-api/v0/")));
+  assert.ok(calls.every((call) => call.options.method === "GET"));
+})().catch((error) => {
+  console.error(error && error.stack ? error.stack : error);
+  process.exitCode = 1;
+});
+""";
+        result = subprocess.run(
+            [shutil.which("node") or "node", "-e", node_driver, str(PEERGOS_CLIENT), str(APP_UI), mode],
+            cwd=PROJECT_ROOT,
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, f"Node UI VM ({mode}) failure:\n{result.stdout}\n{result.stderr}")
+
+    def test_revoked_grant_closes_player_and_discards_derived_listing(self) -> None:
+        self.run_ui_scenario("revoked")
+
+    def test_active_grant_offers_only_a_manual_media_retry(self) -> None:
+        self.run_ui_scenario("active")
 
 
 if __name__ == "__main__":
