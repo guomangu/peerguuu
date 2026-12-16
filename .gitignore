@@ -1,0 +1,5 @@
+.env
+peergos-data/
+community-apps/
+*.log
+__pycache__/
