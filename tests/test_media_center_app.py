@@ -392,15 +392,21 @@ window.fetch = async (url, options) => {
   let body = null;
   if (!selected.noBody) {
     const chunks = selected.chunks || [selected.text || ""];
-    body = new ReadableStream({
-      start(controller) {
-        for (const chunk of chunks) {
-          controller.enqueue(new VmUint8Array(new TextEncoder().encode(chunk)));
-        }
-        controller.close();
+    body = {
+      getReader() {
+        let index = 0;
+        return {
+          async read() {
+            if (index >= chunks.length) return { done: true };
+            const value = new VmUint8Array(new TextEncoder().encode(chunks[index]));
+            index += 1;
+            return { done: false, value };
+          },
+          async cancel() { streamCancels += 1; },
+          releaseLock() {},
+        };
       },
-      cancel() { streamCancels += 1; },
-    });
+    };
   }
   return {
     url: `${location.origin}${url}`,
@@ -426,7 +432,7 @@ const webp = Buffer.from([0x52, 0x49, 0x46, 0x46, 0x04, 0x00, 0x00, 0x00, 0x57, 
   assert.equal(calls.at(-1).options.method, "GET");
   assert.equal(calls.at(-1).options.mode, "same-origin");
   assert.equal(calls.at(-1).options.credentials, "same-origin");
-  assert.equal(calls.at(-1).options.headers.Accept, "text/plain, application/json;q=0.9");
+  assert.equal(calls.at(-1).options.headers.Accept, "text/plain");
 
   const jpegBase64 = encode(jpeg);
   plan = { status: 200, text: jpegBase64 };
