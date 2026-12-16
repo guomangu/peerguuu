@@ -364,6 +364,70 @@ const setResponse = (status, body) => { responsePlan = { status, body }; };
         )
         self.assertEqual(result.returncode, 0, f"Node VM failure:\n{result.stdout}\n{result.stderr}")
 
+    def test_list_folder_propagates_abort_signal_and_types_abort_error(self) -> None:
+        self.assertTrue(PEERGOS_CLIENT.is_file(), "peergos-client.js doit être synchronisé avant ce test")
+        node_driver = r"""
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const vm = require("node:vm");
+
+const clientPath = process.argv[1];
+const calls = [];
+let jsonReadStarted = false;
+let bodyCanceled = false;
+const location = new URL("http://preview.local/app/index.html");
+const window = {
+  location,
+  fetch: async (url, options) => {
+    calls.push({ url, options });
+    return {
+      url: `${location.origin}${url}`,
+      status: 200,
+      ok: true,
+      json: () => new Promise((_resolve, reject) => {
+        jsonReadStarted = true;
+        const signal = options.signal;
+        if (!signal) return;
+        signal.addEventListener("abort", () => {
+          bodyCanceled = true;
+          reject(new DOMException("Aborted", "AbortError"));
+        }, { once: true });
+      }),
+    };
+  },
+};
+vm.runInNewContext(fs.readFileSync(clientPath, "utf8"), { window, URL });
+const client = window.GUUU.peergos;
+
+(async () => {
+  const controller = new AbortController();
+  const pending = client.listFolder("root", ["Slow Folder"], controller.signal);
+  for (let attempt = 0; attempt < 20 && !jsonReadStarted; attempt += 1) await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(jsonReadStarted, true);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, "/peergos-api/v0/folder/root/Slow%20Folder");
+  assert.equal(calls[0].options.signal, controller.signal, "listFolder transmet l’AbortSignal au GET Peergos");
+  controller.abort();
+  let caught;
+  try { await pending; } catch (error) { caught = error; }
+  assert.equal(caught && caught.code, "aborted");
+  assert.equal(bodyCanceled, true, "l’annulation pendant le parsing JSON interrompt le corps");
+  assert.equal(calls[0].options.method, "GET");
+})().catch((error) => {
+  console.error(error && error.stack ? error.stack : error);
+  process.exitCode = 1;
+});
+""";
+        result = subprocess.run(
+            [shutil.which("node") or "node", "-e", node_driver, str(PEERGOS_CLIENT)],
+            cwd=PROJECT_ROOT,
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, f"Node listFolder abort VM failure:\n{result.stdout}\n{result.stderr}")
+
     def test_preview_api_encodes_paths_validates_signatures_and_bounds_streaming(self) -> None:
         self.assertTrue(PEERGOS_CLIENT.is_file(), "peergos-client.js doit être synchronisé avant ce test")
         node_driver = r"""
@@ -721,19 +785,23 @@ const calls = [];
 let grantReads = 0;
 const grantId = "preview-root";
 const featureMode = mode.startsWith("lotb-");
+const listingRevokeMode = mode === "lotb-listing-revoke";
 let grantAvailable = true;
 const listingCalls = [];
+const listingSignals = [];
+const pendingListingResolvers = [];
 const rootFiles = mode === "lotb-cache"
   ? Array.from({ length: 9 }, (_value, index) => `Image-${String(index + 1).padStart(2, "0")}.png`)
   : mode === "lotb-rows"
     ? ["Root #100%.jpg", "Root Poster.png"]
     : mode === "lotb-revoke" ? ["Cached.png", "Pending.png"] : ["Sample Audio.wav"];
 const featureTree = {
-  "[]": { files: rootFiles, subFolders: mode === "lotb-rows" || mode === "lotb-revoke" ? ["00 Empty", "Mix", "Répertoire #%"] : [] },
+  "[]": { files: rootFiles, subFolders: listingRevokeMode ? ["00 Empty", "Mix", "Répertoire #%", "Slow Folder"] : mode === "lotb-rows" || mode === "lotb-revoke" ? ["00 Empty", "Mix", "Répertoire #%"] : [] },
   '["00 Empty"]': { files: [], subFolders: [] },
   '["Mix"]': { files: ["Crème 100%.mp3", "Couverture.png"], subFolders: ["Nested #%"] },
   '["Répertoire #%"]': { files: ["Audio #100%.flac", "Clip #%.mkv"], subFolders: [] },
   '["Nested #%"]': { files: ["Poster #2%.png"], subFolders: [] },
+  '["Slow Folder"]': { files: ["Late Movie.wav"], subFolders: [] },
 };
 const ioObservers = [];
 const intersectionTraces = [];
@@ -841,6 +909,10 @@ const window = {
         return previewResponse(text, `${location.origin}${url}`, options.signal, pending);
       }
       listingCalls.push(segments.slice());
+      if (listingRevokeMode && JSON.stringify(segments) === '["Slow Folder"]') {
+        listingSignals.push(options.signal);
+        return new Promise((resolve) => pendingListingResolvers.push((lateBody) => resolve(lateBody)));
+      }
       const listing = featureMode ? featureTree[JSON.stringify(segments)] : { files: ["Sample Audio.wav"], subFolders: [] };
       if (!listing) return response(404, { error: "not-found" }, `${location.origin}${url}`);
       return response(200, listing, `${location.origin}${url}`);
@@ -1069,6 +1141,39 @@ const waitFor = async (predicate) => {
       assert.ok(currentFileRow().querySelectorAll("img.preview-image").every((image) => image.src.startsWith("data:image/")));
       return;
     }
+
+    if (mode === "lotb-listing-revoke") {
+      await waitFor(() => listingCalls.some((path) => JSON.stringify(path) === '["Mix"]')
+        && api.state.expandedRows.has('["folder","Mix"]'));
+      assert.equal(listingCalls.some((path) => JSON.stringify(path) === '["Slow Folder"]'), false,
+        "le dossier lent n’est pas exploré avant ouverture explicite");
+      await rowNamed("Slow Folder").querySelector(".row-action").dispatch("click");
+      await waitFor(() => pendingListingResolvers.length === 1);
+      const listingSignal = listingSignals.at(-1);
+      assert.ok(listingSignal, "le listing direct reçoit un AbortSignal");
+      assert.equal(listingSignal.aborted, false);
+      assert.equal(JSON.stringify(api.state.segments), '["Slow Folder"]');
+      assert.equal(byId("listing-title").textContent, "Slow Folder");
+
+      grantAvailable = false;
+      await document.dispatch("visibilitychange");
+      await waitFor(() => byId("welcome-panel").hidden === false);
+      assert.equal(listingSignal.aborted, true, "la révocation annule le listing en vol du grant");
+      assert.equal(api.state.currentGrant, null);
+      assert.equal(api.state.folderCache.size, 0, "les listings du grant révoqué sont purgés");
+      assert.equal(entries.children.length, 0);
+
+      pendingListingResolvers.shift()(response(200, { files: ["Late Movie.wav"], subFolders: [] },
+        `${location.origin}/peergos-api/v0/folder/${grantId}/Slow%20Folder`));
+      await tick();
+      await tick();
+      assert.equal(api.state.folderCache.size, 0, "une réponse réussie tardive ne repeuple pas le cache");
+      assert.equal(api.state.folderInflight.size, 0);
+      assert.equal(entries.children.length, 0, "aucune entrée tardive n’est rendue après révocation");
+      assert.equal(byId("listing-title").textContent, "Dossier");
+      assert.equal(byId("welcome-panel").hidden, false);
+      return;
+    }
   }
   assert.equal(grantReads, 1, "le démarrage doit lire les grants une fois");
   assert.deepEqual(calls.map((call) => call.url), [
@@ -1149,6 +1254,9 @@ const waitFor = async (predicate) => {
 
     def test_lot_b_revocation_purges_cached_and_inflight_previews(self) -> None:
         self.run_ui_scenario("lotb-revoke")
+
+    def test_lot_b_revocation_aborts_pending_folder_listing(self) -> None:
+        self.run_ui_scenario("lotb-listing-revoke")
 
 
 if __name__ == "__main__":
