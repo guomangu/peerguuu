@@ -879,7 +879,8 @@
     });
     const filteredFiles = state.listing.files.filter((name) => matchesQuery(name, query));
     if (filteredFiles.length || (!query && state.listing.files.length)) {
-      const rowName = "Fichiers de ce dossier";
+      const rootFilesOnly = state.segments.length === 0 && state.listing.subFolders.length === 0;
+      const rowName = rootFilesOnly ? rootLabel(state.currentGrant) : "Fichiers de ce dossier";
       const row = renderDirectoryRow({ key: FILES_ROW_KEY, name: rowName, pathSegments: state.segments.slice(), listing: state.listing, isFilesRow: true }, rowIndex++);
       ui.entries.append(row);
       Array.from(row.querySelectorAll(".row-track")).forEach((track) => watchPreviews(track, state.view === "list" ? null : track));
@@ -1507,7 +1508,17 @@
       renderRows();
       if (state.currentGrant && state.listing) saveLocationSession();
     });
-    ui.back.addEventListener("click", () => navigateTo(state.segments.slice(0, -1), { focusHeading: true }));
+    ui.back.addEventListener("click", () => {
+      if (ui.infoDialog.open) {
+        ui.infoDialog.close();
+        return;
+      }
+      if (ui.dialog.open) {
+        ui.dialog.close();
+        return;
+      }
+      navigateTo(state.segments.slice(0, -1), { focusHeading: true });
+    });
     ui.gallery.addEventListener("click", () => updateView("gallery"));
     ui.list.addEventListener("click", () => updateView("list"));
     ui.menuToggle.addEventListener("click", openSidebar);
