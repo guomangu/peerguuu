@@ -284,7 +284,12 @@ class LocalAppPackageTests(unittest.TestCase):
 
                 read_env.assert_not_called()
                 login.assert_not_called()
-                self.assertIn("chcon", errors.getvalue().lower())
+                message = errors.getvalue().lower()
+                if chcon_path is None:
+                    self.assertIn("chcon", message)
+                else:
+                    self.assertIn("relabel selinux", message)
+                    self.assertIn(stderr, message)
                 self.assertEqual(marker.read_text(encoding="utf-8"), "private marker")
                 self.assertTrue(all("data" not in Path(command[-1]).parts for command in commands))
 
