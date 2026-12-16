@@ -49,7 +49,9 @@ Les métadonnées importées sont non fiables, même si elles viennent d’un JS
 
 ## Persistance privée
 
-Stocker les préférences et la progression dans les fichiers de l’espace privé de l’application via `/peergos-api/v0/data/`, avec les schémas `library-state-v1.schema.json` et `progress-v1.schema.json`. La fiche descriptive d’un tiers reste séparée de la progression personnelle. Un refus d’accès, une suppression ou une erreur d’écriture ne doit pas faire disparaître la fiche précédente ni créer une progression à zéro.
+Stocker les préférences et la progression exclusivement dans l’espace privé de GUUU via `/peergos-api/v0/data/guuu-library-state-v1.json` et `/peergos-api/v0/data/guuu-progress-v1.json`, avec les schémas `library-state-v1.schema.json` et `progress-v1.schema.json`. La fiche descriptive d’un tiers reste séparée de la progression personnelle. Un refus d’accès, une suppression ou une erreur d’écriture ne doit pas faire disparaître la fiche précédente ni créer une progression à zéro.
+
+Les historiques `watch-progress.json` et `comics-progress.json` d’autres modules restent sous le contrôle de ces modules : GUUU ne les lit pas, ne les écrit pas, ne les migre pas et ne les efface pas. Aucune progression GUUU n’est fusionnée avec ces fichiers; la mise à jour et la désinstallation de GUUU restent ainsi indépendantes.
 
 À chaque ouverture, consulter les grants actifs, ignorer ceux marqués `stale` et demander une nouvelle sélection si nécessaire. Pour séparer deux bibliothèques homonymes sans conserver le secret opérationnel, calculer en mémoire `rootKey = hex(SHA-256(UTF-8(grantId)))`. Ne persister que ce digest et un libellé choisi/affiché; ne persister ni le grant ID brut, ni son URL, ni le chemin absolu du compte. Le `rootKey` est une clé d’application et ne donne aucun droit Peergos. Le grant frais reste en mémoire uniquement pour l’appel Peergos courant.
 
