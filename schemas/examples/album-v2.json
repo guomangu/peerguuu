@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 2,
+  "target": {"kind": "folder", "name": "Aurore"},
+  "type": "album",
+  "title": "Aurore",
+  "artist": "Les Étoiles du Nord",
+  "year": 2024,
+  "credits": [
+    {"name": "Noé Exemple", "role": "composer", "scope": {"kind": "album"}, "sourceIds": ["manual-album"]},
+    {"name": "Les Étoiles du Nord", "role": "performer", "scope": {"kind": "album"}, "sourceIds": ["manual-album"]}
+  ],
+  "embeddedTags": {"album": "Aurore", "albumArtist": "Les Étoiles du Nord", "composer": "Noé Exemple"},
+  "technical": {"source": "file-tags", "audio": {"codec": "FLAC", "sampleRateHz": 96000, "bitDepth": 24, "channels": 2}},
+  "artwork": {"cover": {"file": "Aurore.cover.jpg", "attribution": {"author": "Léa Exemple", "title": "Visuel personnel", "license": "Droits détenus par l’utilisateur"}}},
+  "sources": [
+    {"id": "manual-album", "provider": "manual", "fields": ["title", "artist", "year", "credits"]}
+  ]
+}

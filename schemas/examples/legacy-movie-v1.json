@@ -1,0 +1,14 @@
+{
+  "type": "movie",
+  "title": "Kyoto au printemps",
+  "originalTitle": "Spring in Kyoto",
+  "year": 2025,
+  "overview": "Une promenade documentaire.",
+  "genres": ["Documentaire", "Voyage"],
+  "rating": 7.5,
+  "durationMinutes": 42,
+  "cast": ["Camille Exemple", "Alex Exemple"],
+  "videoFile": "Kyoto.mp4",
+  "subtitles": ["Kyoto.fr.srt"],
+  "localLegacyField": {"kept": true}
+}

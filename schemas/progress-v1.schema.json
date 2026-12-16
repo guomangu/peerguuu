@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:guuu:media-center:progress:v1",
+  "title": "GUUU Media Center private playback progress v1",
+  "description": "App-private state only. It deliberately stores no Peergos grant IDs, absolute paths, file URLs, or external provider data.",
+  "type": "object",
+  "required": ["schemaVersion", "items"],
+  "properties": {
+    "schemaVersion": {"const": 1},
+    "items": {
+      "type": "array",
+      "maxItems": 50000,
+      "items": {"$ref": "#/$defs/item"}
+    },
+    "updatedAt": {"type": "string", "format": "date-time", "maxLength": 64}
+  },
+  "additionalProperties": true,
+  "$defs": {
+    "pathSegment": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255,
+      "pattern": "^[^./\\\\\\u0000-\\u001F\\u007F][^/\\\\\\u0000-\\u001F\\u007F]*$"
+    },
+    "item": {
+      "type": "object",
+      "required": ["rootKey", "relativePath", "positionSeconds", "updatedAt"],
+      "properties": {
+        "rootKey": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+        "relativePath": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 128,
+          "items": {"$ref": "#/$defs/pathSegment"}
+        },
+        "positionSeconds": {"type": "number", "minimum": 0, "maximum": 10000000},
+        "durationSeconds": {"type": "number", "minimum": 0, "maximum": 10000000},
+        "completed": {"type": "boolean"},
+        "etag": {"type": "string", "maxLength": 512},
+        "updatedAt": {"type": "string", "format": "date-time", "maxLength": 64}
+      },
+      "additionalProperties": true
+    }
+  }
+}

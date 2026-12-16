@@ -1,0 +1,48 @@
+{
+  "schemaVersion": 2,
+  "target": {"kind": "file", "name": "Kyoto.mp4"},
+  "type": "movie",
+  "title": "Kyoto au printemps",
+  "originalTitle": "Spring in Kyoto",
+  "year": 2025,
+  "overview": "Fiche descriptive fictive. Les mesures ci-dessous proviennent du fichier de démonstration local.",
+  "genres": ["Documentaire", "Voyage"],
+  "durationMinutes": 42,
+  "technical": {
+    "source": "local-tool",
+    "observedAt": "2026-12-16T12:00:00Z",
+    "sizeBytes": 2147483648,
+    "container": "mp4",
+    "durationSeconds": 2520,
+    "video": {
+      "width": 3840,
+      "height": 2160,
+      "frameRate": 59.94,
+      "codec": "H.264",
+      "colorTransfer": "SDR"
+    },
+    "audio": {"codec": "AAC", "sampleRateHz": 48000, "channels": 2}
+  },
+  "credits": [
+    {"name": "Camille Exemple", "role": "director", "scope": {"kind": "work"}, "sourceIds": ["wikidata-1"]}
+  ],
+  "artwork": {
+    "backdrop": {
+      "file": "Kyoto.backdrop.jpg",
+      "attribution": {"author": "Mina Exemple", "title": "Kyoto au printemps", "license": "CC BY 4.0", "licenseUrl": "https://creativecommons.org/licenses/by/4.0/", "changes": "Recadrage local"}
+    }
+  },
+  "sources": [
+    {
+      "id": "wikidata-1",
+      "provider": "wikidata",
+      "externalId": "Q90000001",
+      "url": "https://www.wikidata.org/wiki/Q90000001",
+      "retrievedAt": "2026-12-16T12:00:00Z",
+      "fields": ["title", "year", "credits"],
+      "reuseTerms": {"reviewStatus": "verified", "license": "CC0 1.0", "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/", "attributionRequired": false, "shareAlike": false}
+    }
+  ],
+  "lockedFields": [],
+  "unknownFutureProperty": {"preserve": "this value"}
+}

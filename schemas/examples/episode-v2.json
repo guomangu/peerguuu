@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 2,
+  "target": {"kind": "file", "name": "S01E02 - La côte japonaise.mkv"},
+  "type": "episode",
+  "title": "La côte japonaise",
+  "seriesTitle": "Carnets de voyage",
+  "seasonNumber": 1,
+  "episodeNumber": 2,
+  "year": 2025,
+  "technical": {"source": "browser", "durationSeconds": 2640, "video": {"width": 1920, "height": 1080}},
+  "credits": [
+    {"name": "Alex Exemple", "role": "guest", "character": "Guide", "scope": {"kind": "episode", "seasonNumber": 1, "episodeNumber": 2}, "sourceIds": ["manual-episode"]}
+  ],
+  "sources": [
+    {"id": "manual-episode", "provider": "manual", "fields": ["title", "seriesTitle", "seasonNumber", "episodeNumber"]}
+  ]
+}
