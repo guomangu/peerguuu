@@ -299,10 +299,18 @@ def local_http_ready(host: str, port: int, domain: str) -> bool:
 def start_container(values: Mapping[str, str]) -> int:
     ensure_env_permissions()
     data_dir = project_path(values, "PEERGOS_DATA_DIR", "./peergos-data")
-    app_dir = ROOT / "community-apps"
+    app_dir = ROOT / "peergos-apps"
     data_dir.mkdir(parents=True, mode=0o700, exist_ok=True)
+    if app_dir.is_symlink():
+        raise SetupError("Le répertoire local des applications Peergos ne peut pas être un lien symbolique.")
+    if app_dir.exists() and not app_dir.is_dir():
+        raise SetupError("Le chemin local des applications Peergos n'est pas un dossier.")
+    try:
+        app_dir.mkdir(parents=True, mode=0o700, exist_ok=True)
+    except OSError:
+        raise SetupError("Impossible de préparer le staging local des applications Peergos.") from None
     if not app_dir.is_dir():
-        raise SetupError("Les dossiers community-apps sont absents du projet portable.")
+        raise SetupError("Le chemin local des applications Peergos n'est pas un dossier.")
     ensure_config(values, data_dir)
     web_host = required(values, "PEERGOS_WEB_PUBLISHED_HOST", "10.8.0.4")
     wait_for_bind(web_host)
