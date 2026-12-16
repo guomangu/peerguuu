@@ -8,9 +8,8 @@
   const GRANT_ID_SEPARATORS = /[\\/\u0000-\u001f\u007f]/;
   const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f]/;
   const MAX_PREVIEW_BASE64_LENGTH = 1024 * 1024;
-  const MAX_PREVIEW_RESPONSE_BYTES = MAX_PREVIEW_BASE64_LENGTH + 128;
+  const MAX_PREVIEW_RESPONSE_BYTES = MAX_PREVIEW_BASE64_LENGTH;
   const STRICT_BASE64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
-  const DATA_URI_PREVIEW = /^data:(image\/(?:png|jpeg|webp));base64,([A-Za-z0-9+/=]+)$/;
 
   function clientError(code, status) {
     const error = new Error(code);
@@ -234,34 +233,12 @@
     return null;
   }
 
-  function safePreviewDataUri(value) {
-    if (typeof value !== "string") return null;
-    let base64 = value;
-    let declaredMime = null;
-    if (value.startsWith("data:")) {
-      const match = DATA_URI_PREVIEW.exec(value);
-      if (!match) return null;
-      declaredMime = match[1];
-      base64 = match[2];
-    }
+  function dataUriFromPreviewBase64(base64) {
     const binary = canonicalBase64(base64);
     if (!binary) return null;
     const mime = imageMimeFromSignature(binary);
-    if (!mime || (declaredMime && declaredMime !== mime)) return null;
+    if (!mime) return null;
     return `data:${mime};base64,${base64}`;
-  }
-
-  function parsePreviewText(text) {
-    let value = text;
-    if (text.startsWith('"')) {
-      try {
-        value = JSON.parse(text);
-      } catch (_error) {
-        return null;
-      }
-      if (typeof value !== "string") return null;
-    }
-    return safePreviewDataUri(value);
   }
 
   function normalizeGrants(value) {
@@ -351,12 +328,12 @@
 
   async function getPreview(grantId, pathSegments) {
     const path = `${folderUrl(grantId, pathSegments, true)}?preview=true`;
-    const response = await getGetResponse(path, "text/plain, application/json;q=0.9");
+    const response = await getGetResponse(path, "text/plain");
     if (response.status === 404) return null;
     if (!response.ok) throwHttpError(response);
     const text = await readBoundedText(response);
     if (text === null) return null;
-    return parsePreviewText(text);
+    return dataUriFromPreviewBase64(text);
   }
 
   function mediaUrl(grantId, pathSegments) {
