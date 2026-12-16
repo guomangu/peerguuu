@@ -121,13 +121,13 @@ class SyntheticPeergosPreviewTests(unittest.TestCase):
 
         with self.get("/peergos-api/v0/grants/") as response:
             grants = json.loads(response.read())
-        self.assertEqual(grants["grants"][0]["grantId"], GRANT_ID)
-        self.assertIs(grants["grants"][0]["persist"], True)
-        self.assertIs(grants["grants"][0]["write"], False)
+        self.assertEqual(grants[0]["grantId"], GRANT_ID)
+        self.assertIs(grants[0]["persist"], True)
+        self.assertIs(grants[0]["write"], False)
 
         with self.get(f"/peergos-api/v0/folder/{GRANT_ID}/") as response:
             listing = json.loads(response.read())
-        self.assertEqual([entry["name"] for entry in listing["files"]], [AUDIO_NAME])
+        self.assertEqual(listing["files"], [AUDIO_NAME])
         self.assertEqual(listing["subFolders"], [])
 
         with self.get(f"/peergos-api/v0/folder/{GRANT_ID}/Sample%20Audio.wav") as response:

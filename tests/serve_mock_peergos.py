@@ -72,17 +72,15 @@ def make_handler(assets_root: Path = ASSETS_ROOT):
             if path == "/peergos-api/v0/grants/":
                 self._send_json(
                     200,
-                    {
-                        "grants": [
-                            {
-                                "grantId": GRANT_ID,
-                                "path": "/Preview Library",
-                                "persist": True,
-                                "write": False,
-                                "stale": False,
-                            }
-                        ]
-                    },
+                    [
+                        {
+                            "grantId": GRANT_ID,
+                            "path": "/Preview Library",
+                            "persist": True,
+                            "write": False,
+                            "stale": False,
+                        }
+                    ],
                 )
                 return
 
@@ -97,13 +95,7 @@ def make_handler(assets_root: Path = ASSETS_ROOT):
                 self._send_json(
                     200,
                     {
-                        "files": [
-                            {
-                                "name": AUDIO_NAME,
-                                "size": len(SILENT_WAV),
-                                "mimeType": "audio/wav",
-                            }
-                        ],
+                        "files": [AUDIO_NAME],
                         "subFolders": [],
                     },
                 )
