@@ -78,6 +78,7 @@ def make_handler(assets_root: Path = ASSETS_ROOT):
                             "path": "/Preview Library",
                             "persist": True,
                             "write": False,
+                            "granted": 1_798_000_000_000,
                             "stale": False,
                         }
                     ],

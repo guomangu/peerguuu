@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
 import sys
+import subprocess
 import threading
 import unittest
 from html.parser import HTMLParser
@@ -16,6 +18,7 @@ from urllib.request import Request, urlopen
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 APP_ROOT = PROJECT_ROOT / "apps" / "guuu-media-center"
 ASSETS_ROOT = APP_ROOT / "assets"
+PEERGOS_CLIENT = ASSETS_ROOT / "peergos-client.js"
 sys.path.insert(0, str(PROJECT_ROOT))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -147,6 +150,117 @@ class SyntheticPeergosPreviewTests(unittest.TestCase):
             urlopen(Request(self.base + "/peergos-api/v0/data/anything", data=b"{}", method="POST"), timeout=2)
         self.assertEqual(error.exception.code, 405)
         self.assertEqual(error.exception.read(), b'{"error": "preview-is-read-only"}')
+
+
+@unittest.skipUnless(shutil.which("node"), "Node.js est requis pour tester le client Peergos réel")
+class PeergosClientContractTests(unittest.TestCase):
+    def test_real_client_routes_grants_segments_media_and_errors_in_vm(self) -> None:
+        self.assertTrue(PEERGOS_CLIENT.is_file(), "peergos-client.js doit être synchronisé avant ce test")
+        node_driver = r"""
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const vm = require("node:vm");
+
+const clientPath = process.argv[1];
+const calls = [];
+let responsePlan = { status: 200, body: [] };
+const location = new URL("http://preview.local/apps/guuu-media-center/assets/index.html");
+const window = {
+  location,
+  fetch: async (url, options) => {
+    calls.push({ url, options });
+    const planned = responsePlan;
+    return {
+      url: `${location.origin}${url}`,
+      status: planned.status,
+      ok: planned.status >= 200 && planned.status < 300,
+      json: async () => planned.body,
+    };
+  },
+};
+vm.runInNewContext(fs.readFileSync(clientPath, "utf8"), { window, URL });
+const client = window.GUUU.peergos;
+const setResponse = (status, body) => { responsePlan = { status, body }; };
+
+(async () => {
+  setResponse(200, [
+    { grantId: "active root", path: "/Private Library", persist: true, write: false, granted: 100, stale: false },
+    { grantId: "revoked-root", persist: true, write: false, granted: 50, stale: true },
+  ]);
+  const grants = await client.getGrants();
+  assert.equal(calls.at(-1).url, "/peergos-api/v0/grants/");
+  assert.equal(calls.at(-1).options.method, "GET");
+  assert.equal(calls.at(-1).options.mode, "same-origin");
+  assert.equal(calls.at(-1).options.credentials, "same-origin");
+  assert.equal(calls.at(-1).options.redirect, "error");
+  assert.equal(grants.length, 2);
+  assert.equal(grants[0].grantId, "active root");
+  assert.equal(grants[0].persist, true);
+  assert.equal(grants[0].write, false);
+  assert.equal(grants[0].stale, false);
+  assert.equal(grants[1].stale, true);
+  assert.equal(Object.hasOwn(grants[1], "path"), false);
+
+  setResponse(200, []);
+  assert.deepEqual(await client.requestPersistentFolders(), []);
+  const pickerCall = calls.at(-1);
+  assert.equal(pickerCall.url, "/peergos-api/v0/folders/?persist=true");
+  assert.equal(pickerCall.options.method, "GET");
+  assert.equal(pickerCall.url.includes("write=true"), false);
+  assert.equal(Object.hasOwn(pickerCall.options, "write"), false);
+
+  setResponse(200, { files: ["Track one.wav", "Été.mp3"], subFolders: ["東京 Mix"] });
+  const listing = await client.listFolder("active root", ["Albums", "東京 Mix", "already%20encoded"]);
+  assert.deepEqual(JSON.parse(JSON.stringify(listing)), {
+    files: ["Track one.wav", "Été.mp3"],
+    subFolders: ["東京 Mix"],
+  });
+  const listingCall = calls.at(-1);
+  assert.equal(
+    listingCall.url,
+    "/peergos-api/v0/folder/active%20root/Albums/%E6%9D%B1%E4%BA%AC%20Mix/already%2520encoded",
+  );
+  assert.equal(listingCall.options.method, "GET");
+  assert.equal(listingCall.options.mode, "same-origin");
+
+  const beforeMediaUrl = calls.length;
+  const mediaUrl = client.mediaUrl("active root", ["Musique", "Café 100%.wav"]);
+  assert.equal(mediaUrl, "/peergos-api/v0/folder/active%20root/Musique/Caf%C3%A9%20100%25.wav");
+  assert.equal(calls.length, beforeMediaUrl, "mediaUrl doit produire un chemin direct sans fetch des octets média");
+  assert.equal(mediaUrl.startsWith("/peergos-api/v0/folder/"), true);
+  assert.equal(/^(blob:|data:)/i.test(mediaUrl), false);
+
+  for (const [status, code, messageFragment] of [
+    [404, "not_found_or_stale", "périmée"],
+    [403, "forbidden", "refuse l’accès"],
+  ]) {
+    setResponse(status, {});
+    let caught;
+    try { await client.listFolder("active root", []); } catch (error) { caught = error; }
+    assert.ok(caught, `HTTP ${status} doit être remonté`);
+    assert.equal(caught.code, code);
+    assert.equal(caught.status, status);
+    assert.match(client.toUserMessage(caught), new RegExp(messageFragment, "i"));
+    assert.equal(calls.at(-1).options.method, "GET");
+  }
+
+  assert.ok(calls.every(({ url, options }) => url.startsWith("/peergos-api/v0/")));
+  assert.ok(calls.every(({ options }) => options.method === "GET"));
+  assert.ok(calls.every(({ url }) => !url.includes("/data/")));
+})().catch((error) => {
+  console.error(error && error.stack ? error.stack : error);
+  process.exitCode = 1;
+});
+"""
+        result = subprocess.run(
+            [shutil.which("node") or "node", "-e", node_driver, str(PEERGOS_CLIENT)],
+            cwd=PROJECT_ROOT,
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, f"Node VM failure:\n{result.stdout}\n{result.stderr}")
 
 
 if __name__ == "__main__":
