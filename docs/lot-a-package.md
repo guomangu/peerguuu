@@ -14,9 +14,15 @@ Lot A n’écrit ni dans les bibliothèques ni dans les données applicatives. L
 
 Les listes sont lues par URL relative au grant. Les fichiers vidéo/audio originaux sont remis directement à `src` d’un `HTMLVideoElement` ou `HTMLAudioElement`; le module ne télécharge pas le média via `fetch` pour créer un Blob. Le streaming et les plages restent sous le contrôle du service worker Peergos. Lot A ne charge aucun HLS, CDN, cast ou domaine externe.
 
+## Erreurs et limites du lecteur
+
+Après une réponse 404 pendant le listing, le module relit les grants une seule fois. Si le grant courant a disparu ou est périmé, il arrête le lecteur, retire sa source, invalide les callbacks, vide les listes/breadcrumbs/recherche et revient au choix d’un dossier. Si le grant est toujours présent, il signale que le dossier a pu être déplacé et laisse un retry manuel. Une erreur de média déclenche le même contrôle unique; si le grant est toujours actif, le lecteur propose une reprise manuelle sans relancer la requête automatiquement.
+
+Les extensions reconnues dans cette première tranche sont volontairement limitées. Les autres fichiers restent visibles, mais ne peuvent pas encore être ouverts depuis la liste. Les associations de fichiers du manifeste ne sont pas déclarées : le parcours de lancement par `?path=` n’est pas implémenté ni testé.
+
 ## Vérification et limites
 
-Les tests automatisés du lot doivent employer des réponses simulées et valider le manifeste, l’identité attendue, les fichiers de paquet, l’idempotence du staging, le trajet des grants et les URLs de fichiers. Une revue BrowserOS sur localhost peut valider l’interface avec des données synthétiques. Ces preuves ne valident pas une installation ou un accès au compte Peergos réel.
+Les tests automatisés utilisent des réponses simulées et valident le manifeste, l’identité attendue, les fichiers de paquet, l’idempotence du staging, le trajet des grants, les URLs natives et le nettoyage du lecteur révoqué. La revue BrowserOS sur localhost a parcouru le listing et l’ouverture d’un WAV synthétique; elle a aussi vérifié Galerie/Liste, les noms accessibles mobile et la fermeture clavier du tiroir. Ces preuves ne valident pas une installation ou un accès au compte Peergos réel.
 
 Aucun compte de test, média privé ou instance Peergos isolée n’est disponible dans le checkout. L’installation sur `peerguuu.service`, l’approbation d’un vrai grant, le streaming/Range d’un média réel et la lecture sur une TV restent hors de Lot A et ne sont pas déclarés validés.
 
