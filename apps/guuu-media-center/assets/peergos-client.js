@@ -71,17 +71,19 @@
     return `${API}/folder/${encodedGrantId}/${encodedSegments.join("/")}`;
   }
 
-  async function getGetResponse(path, accept) {
+  async function getGetResponse(path, accept, signal) {
     let response;
+    const options = {
+      method: "GET",
+      mode: "same-origin",
+      credentials: "same-origin",
+      redirect: "error",
+      cache: "no-store",
+      headers: { Accept: accept || "application/json" },
+    };
+    if (signal !== undefined) options.signal = signal;
     try {
-      response = await global.fetch(path, {
-        method: "GET",
-        mode: "same-origin",
-        credentials: "same-origin",
-        redirect: "error",
-        cache: "no-store",
-        headers: { Accept: accept || "application/json" },
-      });
+      response = await global.fetch(path, options);
     } catch (error) {
       if (error && error.name === "AbortError") {
         throw clientError("aborted");
@@ -166,7 +168,10 @@
         }
         chunks.push(result.value);
       }
-    } catch (_error) {
+    } catch (error) {
+      if (error && error.name === "AbortError") {
+        throw clientError("aborted");
+      }
       throw clientError("network_error");
     } finally {
       try {
@@ -326,9 +331,9 @@
     return { files, subFolders };
   }
 
-  async function getPreview(grantId, pathSegments) {
+  async function getPreview(grantId, pathSegments, signal) {
     const path = `${folderUrl(grantId, pathSegments, true)}?preview=true`;
-    const response = await getGetResponse(path, "text/plain");
+    const response = await getGetResponse(path, "text/plain", signal);
     if (response.status === 404) return null;
     if (!response.ok) throwHttpError(response);
     const text = await readBoundedText(response);
