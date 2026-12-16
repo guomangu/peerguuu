@@ -711,6 +711,7 @@ for (const id of ids) {
   document.elements.set(id, new FakeElement(tag, document));
 }
 document.body = new FakeElement("body", document);
+document.elements.get("library-panel").append(document.elements.get("entry-list"));
 const brandLink = document.createElement("a");
 brandLink.className = "brand";
 document.elements.get("sidebar").append(brandLink);
@@ -735,6 +736,7 @@ const featureTree = {
   '["Nested #%"]': { files: ["Poster #2%.png"], subFolders: [] },
 };
 const ioObservers = [];
+const intersectionTraces = [];
 class FakeIntersectionObserver {
   constructor(callback, options) { this.callback = callback; this.options = options; this.targets = []; this.disconnected = false; ioObservers.push(this); }
   observe(target) { this.targets.push(target); }
@@ -750,6 +752,7 @@ const intersectPreviewName = (name) => ioObservers.forEach((observer) => {
   const targets = observer.targets.filter((image) => {
     try { return JSON.parse(image.dataset.previewPath || "[]").at(-1) === name; } catch (_ignored) { return false; }
   });
+  intersectionTraces.push({ name, matches: targets.length, disconnected: observer.disconnected });
   if (targets.length) observer.callback(targets.map((target) => ({ target, isIntersecting: true })), observer);
 });
 const previewCalls = [];
@@ -862,7 +865,8 @@ const waitFor = async (predicate) => {
     if (predicate()) return;
     await new Promise((resolve) => setImmediate(resolve));
   }
-  assert.fail(`Timed out waiting for synthetic UI state #${currentWait}; listings=${JSON.stringify(listingCalls)} previews=${JSON.stringify(previewCalls.map((path) => path.at(-1)))} entryRows=${byId("entry-list").children.length} grantAvailable=${grantAvailable}`);
+  const pendingJobs = [...(api.state.previewJobsByGrant.get(grantId) || [])].map((job) => ({ path: job.pathSegments, aborted: job.controller.signal.aborted }));
+  assert.fail(`Timed out waiting for synthetic UI state #${currentWait}; listings=${JSON.stringify(listingCalls)} previews=${JSON.stringify(previewCalls.map((path) => path.at(-1)))} triggers=${JSON.stringify(intersectionTraces)} entryRows=${byId("entry-list").children.length} grantAvailable=${grantAvailable} active=${api.state.previewActive} cache=${JSON.stringify([...api.state.previewCache.entries()].map(([key, value]) => [key, typeof value, value?.length]))} inflight=${JSON.stringify([...api.state.previewInflight.keys()])} queue=${api.state.previewQueue.length} jobs=${JSON.stringify(pendingJobs)} observers=${JSON.stringify(api.state.previewObservers.map((observer) => ({ connected: !observer.disconnected, targets: observer.targets.map((image) => image.dataset.previewPath) })))} imgs=${JSON.stringify(byId("entry-list").querySelectorAll("img.preview-image").map((image) => ({ name: image.closest(".entry-card")?.dataset.cardName, path: image.dataset.previewPath, src: image.src.length, connected: image.isConnected })))}`);
 };
 
 (async () => {
@@ -1000,7 +1004,9 @@ const waitFor = async (predicate) => {
       api.renderRows();
       trigger(rootFiles[0]); // cache hit: promotion LRU
       trigger(rootFiles[8]); // dépasse le budget: l’entrée la moins récente est évincée
-      await waitFor(() => previewCalls.length === 9 && images().filter((image) => image.src.startsWith("data:image/png;base64,")).length === 9);
+      await waitFor(() => previewCalls.length === 9 && api.state.previewActive === 0);
+      assert.equal(images().filter((image) => image.src.startsWith("data:image/png;base64,")).length, 2,
+        "seules les vignettes visibles déclenchées sont hydratées; les autres restent paresseuses");
       assert.ok(api.state.previewCacheSize <= 8 * 1024 * 1024, "le cache URI global reste sous 8 MiB");
       api.renderRows();
       trigger(rootFiles[0]);
@@ -1043,15 +1049,24 @@ const waitFor = async (predicate) => {
       assert.equal(pendingImage.src, "", "la résolution tardive reste invalidée");
       grantAvailable = true; // même ID réautorisé
       await document.dispatch("visibilitychange");
-      await waitFor(() => entries.querySelectorAll(".directory-row").some((row) => row.dataset.rowKey === '["files"]'));
-      const reactivatedFileRow = entries.querySelectorAll(".directory-row").find((row) => row.dataset.rowKey === '["files"]');
-      await reactivatedFileRow.querySelector(".row-toggle").dispatch("click");
-      await waitFor(() => entries.querySelectorAll("img.preview-image").length === 2);
+      await waitFor(() => entries.querySelectorAll(".directory-row").some((row) => row.dataset.rowKey === '["files"]')
+        && api.state.expandedRows.has('["folder","Mix"]'));
+      const currentFileRow = () => entries.querySelectorAll(".directory-row").find((row) => row.dataset.rowKey === '["files"]');
+      if (currentFileRow().querySelector(".row-toggle").getAttribute("aria-expanded") !== "true") {
+        await currentFileRow().querySelector(".row-toggle").dispatch("click");
+      }
+      await waitFor(() => currentFileRow().querySelectorAll("img.preview-image").length === 2);
+      assert.equal(api.state.previewCache.size, 0, "aucune entrée du précédent grant ne subsiste");
+      const observedNames = ioObservers.filter((observer) => !observer.disconnected)
+        .flatMap((observer) => observer.targets.map((image) => JSON.parse(image.dataset.previewPath || "[]").at(-1)));
+      assert.ok(observedNames.includes("Cached.png") && observedNames.includes("Pending.png"),
+        `les nouvelles vignettes doivent attendre leur visibilité; observed=${JSON.stringify(observedNames)}`);
       trigger("Cached.png");
       trigger("Pending.png");
-      await waitFor(() => previewCalls.filter((path) => path.at(-1) === "Cached.png").length === 2
-        && previewCalls.filter((path) => path.at(-1) === "Pending.png").length === 2
-        && entries.querySelectorAll("img.preview-image").every((image) => image.src.startsWith("data:image/")));
+      await waitFor(() => previewCalls.length >= 4 && api.state.previewActive === 0);
+      assert.equal(previewCalls.filter((path) => path.at(-1) === "Cached.png").length, 2, "un grant réactivé refait les aperçus purgés");
+      assert.equal(previewCalls.filter((path) => path.at(-1) === "Pending.png").length, 2);
+      assert.ok(currentFileRow().querySelectorAll("img.preview-image").every((image) => image.src.startsWith("data:image/")));
       return;
     }
   }
