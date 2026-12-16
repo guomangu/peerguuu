@@ -1,0 +1,8 @@
+{
+  "schemaVersion": 1,
+  "displayName": "GUUU Media Center",
+  "version": "0.1.0",
+  "description": "Explorez vos dossiers Peergos et lisez vos médias dans GUUU.",
+  "author": "GUUU",
+  "launchable": true
+}
