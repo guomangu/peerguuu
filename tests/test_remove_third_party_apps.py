@@ -17,15 +17,15 @@ from unittest.mock import patch
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT))
 
-from provision_apps import LOCAL_APP_SOURCES, ProvisionError  # noqa: E402
+from provision_apps import LOCAL_APP_SOURCES  # noqa: E402
 from remove_third_party_apps import (  # noqa: E402
     RemoteEntry,
     RemovalError,
     apply_third_party_app_removal,
     inventory_removable_app_dirs,
     main as removal_main,
+    parse_long_listing,
     preview_third_party_app_removal,
-    run_cleanup,
 )
 
 
@@ -118,9 +118,14 @@ class ThirdPartyAppRemovalTests(unittest.TestCase):
         self.assertEqual(client.removed_paths, [])
         self.assertIn("/test-user/.apps", client.list_calls)
         self.assertIn("/test-user/.apps/album", client.list_calls)
-        self.assertIn("/test-user/.apps/guuumediacenter", client.list_calls)
+        # GUUU's own app ID is excluded before probing its contents.
+        self.assertNotIn("/test-user/.apps/guuumediacenter", client.list_calls)
+        self.assertIn(
+            "guuumediacenter",
+            {entry.name for entry in client.entries[client.root]},
+        )
         self.assertNotIn("/test-user/.apps/readme.txt", client.list_calls)
-        self.assertNotIn("/test-user/.apps/empty-folder", client.list_calls)
+        self.assertIn("/test-user/.apps/empty-folder", client.list_calls)
 
     def test_unknown_and_native_ids_are_included_when_nonempty_directories(self) -> None:
         client = build_client(["addressbook", "legacy-unknown-app"])
@@ -258,9 +263,42 @@ class ThirdPartyAppRemovalTests(unittest.TestCase):
         cleanup_main.assert_not_called()
         self.assertTrue(child.closed)
 
+    def test_provisioner_without_local_sources_skips_login_and_install(self) -> None:
+        import provision_apps
+
+        with (
+            patch("provision_apps.prepare_local_app_sources", return_value={}),
+            patch("provision_apps.read_env") as read_env,
+            patch("provision_apps.login") as login,
+            patch("provision_apps.install_apps") as install_apps,
+        ):
+            self.assertEqual(provision_apps.main(), 0)
+
+        read_env.assert_not_called()
+        login.assert_not_called()
+        install_apps.assert_not_called()
+
     def test_cli_parser_rejects_extra_confirmation_flags_as_invalid_arguments(self) -> None:
         with self.assertRaises(SystemExit):
             removal_main(["--delete"])
+
+    def test_long_listing_parser_distinguishes_directories_files_and_bad_output(self) -> None:
+        output = (
+            "drw  123456789  2026-12-16 08:15  media-app/\n"
+            "-rw  123456789  2026-12-16 08:16  readme.txt\n"
+        )
+
+        self.assertEqual(
+            parse_long_listing(output),
+            [
+                RemoteEntry("media-app", True),
+                RemoteEntry("readme.txt", False),
+            ],
+        )
+        with self.assertRaisesRegex(RemovalError, "Nom direct sous `.apps` mal formé"):
+            parse_long_listing("drw  123456789  2026-12-16 08:15  bad.name/\n")
+        with self.assertRaisesRegex(RemovalError, "Format `ls -l` Peergos inattendu"):
+            parse_long_listing("unexpected output\n")
 
 
 if __name__ == "__main__":
