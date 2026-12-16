@@ -90,6 +90,7 @@
     previewCache: new Map(),
     previewCacheSize: 0,
     previewInflight: new Map(),
+    previewJobsByGrant: new Map(),
     previewQueue: [],
     previewActive: 0,
     previewObservers: [],
@@ -286,6 +287,11 @@
 
   function purgeGrantData(grantId) {
     advanceGrantGeneration(grantId);
+    const previewJobs = state.previewJobsByGrant.get(grantId);
+    if (previewJobs) {
+      previewJobs.forEach((job) => job.controller.abort());
+      state.previewJobsByGrant.delete(grantId);
+    }
     closeInfoForRevocation();
     [state.folderCache, state.folderInflight, state.locationCache].forEach((map) => {
       Array.from(map.keys()).forEach((key) => {
@@ -489,6 +495,20 @@
       && /^data:image\/(?:jpeg|png|webp|gif|avif);base64,[A-Za-z0-9+/]+={0,2}$/.test(value);
   }
 
+  function registerPreviewJob(job) {
+    if (!state.previewJobsByGrant.has(job.grantId)) state.previewJobsByGrant.set(job.grantId, new Set());
+    state.previewJobsByGrant.get(job.grantId).add(job);
+  }
+
+  function finishPreviewJob(job) {
+    const jobs = state.previewJobsByGrant.get(job.grantId);
+    if (jobs) {
+      jobs.delete(job);
+      if (!jobs.size) state.previewJobsByGrant.delete(job.grantId);
+    }
+    if (state.previewInflight.get(job.key) === job) state.previewInflight.delete(job.key);
+  }
+
   function applyPreview(image, value) {
     if (!value || !image.isConnected) return;
     image.src = value;
@@ -502,11 +522,11 @@
     while (state.previewActive < MAX_PREVIEW_REQUESTS && state.previewQueue.length) {
       const job = state.previewQueue.shift();
       if (job.generation !== grantGeneration(job.grantId)) {
-        if (state.previewInflight.get(job.key) === job) state.previewInflight.delete(job.key);
+        finishPreviewJob(job);
         continue;
       }
       state.previewActive += 1;
-      Promise.resolve().then(() => peergos.getPreview(job.grantId, job.pathSegments.slice())).then((value) => {
+      Promise.resolve().then(() => peergos.getPreview(job.grantId, job.pathSegments.slice(), job.controller.signal)).then((value) => {
         if (job.generation !== grantGeneration(job.grantId)) return;
         const preview = validPreviewData(value) ? value : null;
         putPreviewBounded(job.key, preview);
@@ -514,7 +534,7 @@
       }).catch(() => {
         if (job.generation === grantGeneration(job.grantId)) putPreviewBounded(job.key, null);
       }).finally(() => {
-        if (state.previewInflight.get(job.key) === job) state.previewInflight.delete(job.key);
+        finishPreviewJob(job);
         state.previewActive = Math.max(0, state.previewActive - 1);
         pumpPreviewQueue();
       });
@@ -536,8 +556,16 @@
       pending.targets.push(image);
       return;
     }
-    const job = { key, grantId, pathSegments: pathSegments.slice(), targets: [image], generation: grantGeneration(grantId) };
+    const job = {
+      key,
+      grantId,
+      pathSegments: pathSegments.slice(),
+      targets: [image],
+      generation: grantGeneration(grantId),
+      controller: new global.AbortController(),
+    };
     state.previewInflight.set(key, job);
+    registerPreviewJob(job);
     state.previewQueue.push(job);
     pumpPreviewQueue();
   }
