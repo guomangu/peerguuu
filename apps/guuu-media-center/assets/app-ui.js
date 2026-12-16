@@ -127,7 +127,7 @@
       label.textContent = rootLabel(grant);
       button.append(icon, label);
       button.addEventListener("click", () => {
-        closeSidebar(false);
+        closeSidebar(true);
         selectRoot(grant, true);
       });
       item.append(button);
@@ -479,6 +479,7 @@
       announce("Le sélecteur de dossiers Peergos n’est pas disponible.");
       return;
     }
+    if (document.body.classList.contains("sidebar-open")) closeSidebar(true);
     const before = new Set(state.roots.map((grant) => grant.grantId));
     ui.chooseButtons.forEach((button) => { button.disabled = true; });
     announce("Choisissez un dossier et accordez un accès persistant dans Peergos.");
@@ -629,17 +630,37 @@
   function openSidebar() {
     if (!global.matchMedia("(max-width: 760px)").matches) return;
     document.body.classList.add("sidebar-open");
-    ui.scrim.hidden = false;
-    ui.menuToggle.setAttribute("aria-expanded", "true");
+    syncSidebarMode();
     const first = ui.sidebar.querySelector("button:not(:disabled)");
     if (first) first.focus();
   }
 
   function closeSidebar(returnFocus) {
     document.body.classList.remove("sidebar-open");
-    ui.scrim.hidden = true;
-    ui.menuToggle.setAttribute("aria-expanded", "false");
+    syncSidebarMode();
     if (returnFocus && global.matchMedia("(max-width: 760px)").matches) ui.menuToggle.focus();
+  }
+
+  function syncSidebarMode() {
+    const mobile = global.matchMedia("(max-width: 760px)").matches;
+    if (!mobile) {
+      document.body.classList.remove("sidebar-open");
+      ui.sidebar.inert = false;
+      ui.sidebar.removeAttribute("inert");
+      ui.sidebar.removeAttribute("aria-hidden");
+      ui.scrim.hidden = true;
+      ui.menuToggle.setAttribute("aria-expanded", "false");
+      return;
+    }
+
+    const open = document.body.classList.contains("sidebar-open");
+    ui.sidebar.inert = !open;
+    ui.sidebar.toggleAttribute("inert", !open);
+    if (open) ui.sidebar.removeAttribute("aria-hidden");
+    else ui.sidebar.setAttribute("aria-hidden", "true");
+    ui.scrim.hidden = !open;
+    ui.menuToggle.setAttribute("aria-expanded", String(open));
+    if (!open && ui.sidebar.contains(document.activeElement)) ui.menuToggle.focus();
   }
 
   function handleSidebarKeydown(event) {
@@ -671,10 +692,9 @@
     ui.list.addEventListener("click", () => updateView("list"));
     ui.menuToggle.addEventListener("click", openSidebar);
     ui.scrim.addEventListener("click", () => closeSidebar(true));
+    ui.sidebar.querySelector(".brand").addEventListener("click", () => closeSidebar(true));
     document.addEventListener("keydown", handleSidebarKeydown);
-    global.addEventListener("resize", () => {
-      if (!global.matchMedia("(max-width: 760px)").matches) closeSidebar(false);
-    });
+    global.addEventListener("resize", syncSidebarMode);
     ui.closePlayer.addEventListener("click", () => ui.dialog.close());
     ui.dialog.addEventListener("click", (event) => {
       if (event.target === ui.dialog) ui.dialog.close();
@@ -702,6 +722,7 @@
 
   function initialize() {
     bindEvents();
+    syncSidebarMode();
     updateView("gallery");
     if (!peergos || typeof peergos.getGrants !== "function") {
       ui.errorMessage.textContent = "Le client Peergos n’est pas disponible dans cette application.";
