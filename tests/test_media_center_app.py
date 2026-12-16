@@ -349,6 +349,7 @@ class FakeElement {
   }
   querySelector(selector) {
     if (selector === "span:last-child") return this.children.at(-1) || null;
+    if (selector.startsWith(".")) return this.children.find((child) => child.classList.contains(selector.slice(1))) || null;
     return null;
   }
   querySelectorAll() { return []; }
@@ -377,6 +378,9 @@ const document = {
 };
 for (const id of ids) document.elements.set(id, new FakeElement(id === "audio-player" ? "audio" : id === "video-player" ? "video" : "div", document));
 document.body = new FakeElement("body", document);
+const brandLink = document.createElement("a");
+brandLink.className = "brand";
+document.elements.get("sidebar").append(brandLink);
 document.elements.get("sidebar-note").append(document.createElement("span"), document.createElement("span"));
 
 const calls = [];
