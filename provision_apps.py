@@ -9,6 +9,7 @@ import os
 import pty
 import re
 import select
+import shutil
 import signal
 import struct
 import subprocess
@@ -34,6 +35,16 @@ APP_PATCH_VERSIONS = {
     "doc-viewer": "1.0.2",
     "forum": "1.0.2",
 }
+LOCAL_APP_SOURCES = {
+    # Tracked source lives outside the ignored upstream app checkout. The package
+    # is mirrored into community-apps just before provisioning.
+    "guuu-media-center": {
+        "source": "apps/guuu-media-center",
+        "app_id": "guuumediacenter",
+    },
+}
+APP_VERSION = re.compile(r"\d+\.\d+\.\d+(?:-[A-Za-z0-9][A-Za-z0-9.-]*)?\Z")
+APP_PATH_PART = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}\Z")
 PROMPT = re.compile(r" > ")
 GENERATED_PASSWORD = re.compile(r"Generated password:\s*([^\r\n]+)")
 LOGIN_PROMPT = re.compile(r"Enter password for ['\"]?[^\r\n>]+['\"]?")
@@ -508,6 +519,107 @@ def patch_document_viewer(folder: Path) -> None:
     manifest.write_text(json.dumps(props, ensure_ascii=False, indent=4) + "\n", encoding="utf-8")
 
 
+def local_app_package_files(folder: Path) -> list[Path]:
+    """Return only app assets and manifest; app-owned data is never packaged."""
+    manifest = folder / "peergos-app.json"
+    assets = folder / "assets"
+    if folder.is_symlink() or manifest.is_symlink() or assets.is_symlink():
+        raise ProvisionError("Le paquet GUUU Media Center ne peut pas contenir de liens symboliques.")
+    if not manifest.is_file() or not assets.is_dir():
+        raise ProvisionError("Le paquet GUUU Media Center doit contenir son manifeste et assets/.")
+    entrypoint = assets / "index.html"
+    if not entrypoint.is_file() or entrypoint.is_symlink():
+        raise ProvisionError("Le paquet GUUU Media Center doit fournir assets/index.html.")
+
+    files: list[Path] = []
+    for path in sorted(assets.rglob("*")):
+        if path.is_symlink():
+            raise ProvisionError("Le paquet GUUU Media Center ne peut pas contenir de liens symboliques.")
+        if not path.is_file():
+            continue
+        relative = path.relative_to(folder)
+        if any(not APP_PATH_PART.fullmatch(part) for part in relative.parts):
+            raise ProvisionError("Le paquet GUUU Media Center contient un chemin non pris en charge.")
+        files.append(path)
+    files.append(manifest)
+    return files
+
+
+def local_app_manifest(folder_name: str, folder: Path) -> tuple[str, str]:
+    """Validate the managed package identity and return its app id and version."""
+    try:
+        props = json.loads((folder / "peergos-app.json").read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        raise ProvisionError("Le manifeste GUUU Media Center est absent ou invalide.") from None
+    app_id = app_id_from_manifest(folder)
+    expected_id = LOCAL_APP_SOURCES[folder_name]["app_id"]
+    if app_id != expected_id:
+        raise ProvisionError("L’identifiant du manifeste GUUU Media Center ne correspond pas au paquet.")
+    version = props.get("version")
+    if not isinstance(version, str) or not APP_VERSION.fullmatch(version):
+        raise ProvisionError("La version du manifeste GUUU Media Center est invalide.")
+    if props.get("launchable") is not True:
+        raise ProvisionError("Le manifeste GUUU Media Center doit autoriser son lancement depuis le Launcher.")
+    return app_id, version
+
+
+def prepare_local_app_sources() -> dict[str, tuple[str, list[str]]]:
+    """Mirror tracked local apps to the ignored container context without data/."""
+    available = [
+        (folder_name, ROOT / config["source"])
+        for folder_name, config in LOCAL_APP_SOURCES.items()
+        if (ROOT / config["source"]).exists()
+    ]
+    if not available:
+        return {}
+    community_dir = ROOT / "community-apps"
+    if community_dir.is_symlink():
+        raise ProvisionError("Le répertoire des applications communautaires est invalide.")
+    community_dir.mkdir(parents=True, exist_ok=True)
+    import_dir = community_dir / "import"
+    if import_dir.is_symlink() or (import_dir.exists() and not import_dir.is_dir()):
+        raise ProvisionError("Le répertoire d’import communautaire est invalide.")
+    import_dir.mkdir(parents=True, exist_ok=True)
+    prepared: dict[str, tuple[str, list[str]]] = {}
+    for folder_name, source in available:
+        if source.is_symlink() or not source.is_dir():
+            raise ProvisionError(f"Source locale invalide: {folder_name}.")
+        files = local_app_package_files(source)
+        app_id, version = local_app_manifest(folder_name, source)
+        if app_id != LOCAL_APP_SOURCES[folder_name]["app_id"]:
+            raise ProvisionError(f"Identifiant d’application inattendu: {folder_name}.")
+
+        destination = community_dir / folder_name
+        if destination.is_symlink():
+            raise ProvisionError(f"Destination locale invalide: {folder_name}.")
+        destination.mkdir(parents=True, exist_ok=True)
+        copied: list[str] = []
+        for source_file in files:
+            relative = source_file.relative_to(source)
+            target = destination / relative
+            current = destination
+            for part in relative.parts[:-1]:
+                current = current / part
+                if current.is_symlink():
+                    raise ProvisionError(f"Destination locale invalide: {folder_name}.")
+            if target.is_symlink():
+                raise ProvisionError(f"Destination locale invalide: {folder_name}.")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source_file, target)
+            copied.append(relative.as_posix())
+        import_link = import_dir / app_id
+        expected_link = Path("..") / folder_name
+        if import_link.is_symlink():
+            if os.readlink(import_link) != expected_link.as_posix():
+                raise ProvisionError(f"Le lien d’import local est inattendu: {folder_name}.")
+        elif import_link.exists():
+            raise ProvisionError(f"La destination d’import existe déjà: {folder_name}.")
+        else:
+            import_link.symlink_to(expected_link, target_is_directory=True)
+        prepared[folder_name] = (version, copied)
+    return prepared
+
+
 def prepare_community_app_patches() -> None:
     apps_dir = ROOT / "community-apps"
     for folder_name, version in APP_PATCH_VERSIONS.items():
@@ -589,6 +701,37 @@ def sync_compatibility_patch(child: PtyProcess, folder: Path, folder_name: str, 
     print(f"Corrigée et mise à jour: {folder_name} ({expected_version}).", flush=True)
 
 
+def ensure_remote_app_parent(child: PtyProcess, dest: str, relative: Path) -> None:
+    current = dest
+    for part in relative.parts[:-1]:
+        current = f"{current}/{part}"
+        if remote_exists(child, current):
+            continue
+        result = run_command(child, f"mkdir {current}", timeout=120)
+        if "Failed" in result and not remote_exists(child, current):
+            raise ProvisionError("Impossible de préparer un dossier de ressources GUUU Media Center.")
+
+
+def sync_local_app(child: PtyProcess, folder: Path, folder_name: str, dest: str) -> None:
+    """Update tracked package assets in place without touching Peergos app data/."""
+    _, expected_version = local_app_manifest(folder_name, folder)
+    if remote_manifest_version(child, f"{dest}/peergos-app.json") == expected_version:
+        print(f"Déjà à jour: {folder_name} ({expected_version}).", flush=True)
+        return
+
+    for local_path in local_app_package_files(folder):
+        relative = local_path.relative_to(folder)
+        ensure_remote_app_parent(child, dest, relative)
+        source = f"/opt/peergos/community-apps/{folder_name}/{relative.as_posix()}"
+        target = f"{dest}/{relative.as_posix()}"
+        output = run_command(child, f"put {source} {target}", timeout=900)
+        if "Successfully uploaded" not in output:
+            raise ProvisionError(f"Impossible de mettre à jour {folder_name}.")
+    if remote_manifest_version(child, f"{dest}/peergos-app.json") != expected_version:
+        raise ProvisionError(f"La version mise à jour de {folder_name} n'a pas été confirmée.")
+    print(f"Mise à jour des ressources uniquement: {folder_name} ({expected_version}).", flush=True)
+
+
 def app_id_from_manifest(folder: Path) -> str:
     manifest_path = folder / "peergos-app.json"
     if not manifest_path.is_file():
@@ -597,22 +740,35 @@ def app_id_from_manifest(folder: Path) -> str:
         props = json.loads(manifest_path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         raise ProvisionError(f"Manifeste invalide: {folder.name}.") from None
-    name = props.get("name") or re.sub(r"\s+", "", str(props.get("displayName", ""))).lower().strip()
+    if not isinstance(props, dict):
+        raise ProvisionError(f"Manifeste invalide: {folder.name}.")
+    raw_name = props.get("name")
+    if raw_name is not None and not isinstance(raw_name, str):
+        raise ProvisionError(f"Nom d'application Peergos invalide: {folder.name}.")
+    display_name = props.get("displayName", "")
+    if not isinstance(display_name, str):
+        raise ProvisionError(f"Nom d'application Peergos invalide: {folder.name}.")
+    name = raw_name or re.sub(r"\s+", "", display_name).lower().strip()
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", name):
         raise ProvisionError(f"Nom d'application Peergos invalide: {folder.name}.")
     return name
 
 
-def install_apps(values: dict[str, str], child: PtyProcess) -> None:
+def install_apps(
+    values: dict[str, str],
+    child: PtyProcess,
+    prepared_local_apps: dict[str, tuple[str, list[str]]] | None = None,
+) -> None:
     username = required(values, "PEERGOS_ADMIN_USERNAME")
     apps_dir = ROOT / "community-apps"
     apps_root = f"/{username}/.apps"
+    local_apps = prepared_local_apps or {}
     if not remote_exists(child, apps_root):
         output = run_command(child, f"mkdir {apps_root}", timeout=120)
         if "Failed" in output or not remote_exists(child, apps_root):
             raise ProvisionError("Impossible de préparer le dossier privé des applications.")
 
-    for folder_name in APP_FOLDERS:
+    for folder_name in (*APP_FOLDERS, *local_apps):
         folder = apps_dir / folder_name
         if not folder.is_dir():
             raise ProvisionError(f"Dossier communautaire manquant: {folder_name}.")
@@ -625,7 +781,9 @@ def install_apps(values: dict[str, str], child: PtyProcess) -> None:
             continue
         dest = f"{apps_root}/{app_id}"
         if remote_exists(child, dest):
-            if folder_name in APP_PATCH_VERSIONS:
+            if folder_name in local_apps:
+                sync_local_app(child, folder, folder_name, dest)
+            elif folder_name in APP_PATCH_VERSIONS:
                 sync_compatibility_patch(child, folder, folder_name, dest)
             else:
                 print(f"Déjà présente: {folder_name} ({app_id}).", flush=True)
@@ -688,10 +846,11 @@ def install_store_chat(values: dict[str, str], child: PtyProcess, username: str,
 def main() -> int:
     try:
         values = read_env()
+        local_apps = prepare_local_app_sources()
         prepare_community_app_patches()
         child = login(values)
         try:
-            install_apps(values, child)
+            install_apps(values, child, local_apps)
         finally:
             child.close()
         return 0
