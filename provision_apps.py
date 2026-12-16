@@ -122,11 +122,11 @@ def relabel_local_app_staging(
                 check=False,
             )
         except (OSError, subprocess.SubprocessError) as exc:
-            raise ProvisionError(f"Échec du relabel SELinux de {path.name}.") from exc
+            raise ProvisionError(f"Échec de chcon (relabel SELinux) pour {path.name}.") from exc
         if result.returncode != 0:
             detail = ((result.stderr or result.stdout) or "").strip()
             suffix = f" ({detail})" if detail else ""
-            raise ProvisionError(f"Échec du relabel SELinux de {path.name}{suffix}.")
+            raise ProvisionError(f"Échec de chcon (relabel SELinux) pour {path.name}{suffix}.")
 
 
 class PtyProcess:
