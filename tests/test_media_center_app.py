@@ -377,6 +377,8 @@ const calls = [];
 let plan = { status: 200, text: "" };
 const location = new URL("http://preview.local/app/index.html");
 let streamCancels = 0;
+let bodyAbortEvents = 0;
+let pendingReadStarted = false;
 const window = {
   location,
   TextDecoder,
@@ -397,6 +399,18 @@ window.fetch = async (url, options) => {
         let index = 0;
         return {
           async read() {
+            if (selected.pendingRead) {
+              pendingReadStarted = true;
+              return new Promise((_resolve, reject) => {
+                const signal = options.signal;
+                if (!signal) return;
+                signal.addEventListener("abort", () => {
+                  bodyAbortEvents += 1;
+                  streamCancels += 1;
+                  reject(new DOMException("Aborted", "AbortError"));
+                }, { once: true });
+              });
+            }
             if (index >= chunks.length) return { done: true };
             const value = new VmUint8Array(new TextEncoder().encode(chunks[index]));
             index += 1;
@@ -470,6 +484,20 @@ const webp = Buffer.from([0x52, 0x49, 0x46, 0x46, 0x04, 0x00, 0x00, 0x00, 0x57, 
   let networkError;
   try { await client.getPreview("root", ["transport-error.png"]); } catch (error) { networkError = error; }
   assert.equal(networkError && networkError.code, "network_error");
+
+  const controller = new AbortController();
+  pendingReadStarted = false;
+  plan = { status: 200, pendingRead: true };
+  const pendingPreview = client.getPreview("root", ["abort-during-body.png"], controller.signal);
+  for (let attempt = 0; attempt < 20 && !pendingReadStarted; attempt += 1) await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(pendingReadStarted, true);
+  assert.equal(calls.at(-1).options.signal, controller.signal, "AbortSignal atteint le fetch Peergos same-origin");
+  controller.abort();
+  let aborted;
+  try { await pendingPreview; } catch (error) { aborted = error; }
+  assert.equal(aborted && aborted.code, "aborted");
+  assert.equal(bodyAbortEvents, 1, "un abort annule aussi le reader du corps déjà commencé");
+  assert.equal(streamCancels, 2, "le corps trop volumineux et le corps annulé sont tous deux interrompus");
   assert.ok(calls.every(({ url, options }) => url.startsWith("/peergos-api/v0/folder/")));
   assert.ok(calls.every(({ options }) => options.method === "GET"));
 })().catch((error) => {
@@ -505,11 +533,13 @@ const ids = [
   "root-list", "sidebar", "sidebar-note", "menu-toggle", "sidebar-scrim",
   "choose-root-sidebar", "choose-root-main", "choose-root-inline", "loading-panel",
   "welcome-panel", "error-panel", "library-panel", "global-status", "error-message",
+  "back-button",
   "retry-button", "breadcrumb-list", "root-eyebrow", "listing-title", "directory-summary",
   "search-inline", "entry-list", "directory-empty", "directory-empty-title", "directory-empty-copy",
   "listing-status", "listing-status-message", "retry-listing", "view-gallery", "view-list",
   "player-dialog", "player-title", "player-kind-label", "close-player", "player-loading",
   "player-message", "player-message-text", "retry-media", "video-player", "audio-player", "image-player",
+  "info-dialog", "info-title", "info-name", "info-type", "info-path", "close-info",
 ];
 
 class FakeElement {
@@ -529,6 +559,13 @@ class FakeElement {
     this.pauseCalls = 0;
     this.loadCalls = 0;
     this.srcAssignments = [];
+    this.scrollLeft = 0;
+    this.offsetLeft = 0;
+    this.parentElement = null;
+    this.dataset = new Proxy(Object.create(null), {
+      get: (target, key) => target[key],
+      set: (target, key, value) => { target[key] = String(value); return true; },
+    });
     this.classList = {
       add: (...names) => names.forEach((name) => this.setClass(name, true)),
       remove: (...names) => names.forEach((name) => this.setClass(name, false)),
@@ -546,12 +583,37 @@ class FakeElement {
     if (enabled) tokens.add(name); else tokens.delete(name);
     this.className = [...tokens].join(" ");
   }
-  append(...nodes) { nodes.forEach((node) => { node.parentElement = this; this.children.push(node); }); }
+  append(...nodes) { nodes.forEach((node) => { node.parentElement = this; node.isConnected = this.isConnected; this.children.push(node); }); }
   appendChild(node) { this.append(node); return node; }
-  replaceChildren(...nodes) { this.children = []; this.append(...nodes); }
+  replaceChildren(...nodes) {
+    const disconnect = (node) => { node.isConnected = false; node.children.forEach(disconnect); };
+    this.children.forEach((child) => { child.parentElement = null; disconnect(child); });
+    this.children = [];
+    this.append(...nodes);
+  }
   setAttribute(name, value) { this.attributes[name] = String(value); }
-  getAttribute(name) { return Object.hasOwn(this.attributes, name) ? this.attributes[name] : null; }
-  removeAttribute(name) { delete this.attributes[name]; if (name === "src") this._src = ""; }
+  getAttribute(name) {
+    if (Object.hasOwn(this.attributes, name)) return this.attributes[name];
+    if (name.startsWith("data-")) {
+      const key = name.slice(5).replace(/-([a-z])/g, (_match, letter) => letter.toUpperCase());
+      return Object.hasOwn(this.dataset, key) ? this.dataset[key] : null;
+    }
+    return null;
+  }
+  removeAttribute(name) {
+    delete this.attributes[name];
+    if (name.startsWith("data-")) {
+      const key = name.slice(5).replace(/-([a-z])/g, (_match, letter) => letter.toUpperCase());
+      delete this.dataset[key];
+    }
+    if (name === "src") this._src = "";
+  }
+  toggleAttribute(name, force) {
+    const enabled = force === undefined ? !this.hasAttribute(name) : Boolean(force);
+    if (enabled) this.setAttribute(name, ""); else this.removeAttribute(name);
+    return enabled;
+  }
+  hasAttribute(name) { return this.getAttribute(name) !== null; }
   addEventListener(type, callback, options) {
     const listeners = this.listeners.get(type) || [];
     listeners.push({ callback, once: Boolean(options && options.once) });
@@ -561,18 +623,37 @@ class FakeElement {
     const listeners = this.listeners.get(type) || [];
     const pending = [];
     for (const listener of [...listeners]) {
-      const result = listener.callback({ target: this, preventDefault() {}, ...extra });
+      const event = { target: this, defaultPrevented: false, preventDefault() { this.defaultPrevented = true; }, ...extra };
+      const result = listener.callback(event);
       if (result && typeof result.then === "function") pending.push(result);
       if (listener.once) this.listeners.set(type, (this.listeners.get(type) || []).filter((item) => item !== listener));
     }
     await Promise.all(pending);
   }
-  querySelector(selector) {
-    if (selector === "span:last-child") return this.children.at(-1) || null;
-    if (selector.startsWith(".")) return this.children.find((child) => child.classList.contains(selector.slice(1))) || null;
-    return null;
+  querySelector(selector) { return this.querySelectorAll(selector)[0] || null; }
+  querySelectorAll(selector) {
+    const matchesOne = (node, part) => {
+      if (part === "span:last-child") return node.tagName === "SPAN" && node.parentElement && node.parentElement.children.at(-1) === node;
+      const tag = part.match(/^[a-z][a-z0-9-]*/i);
+      if (tag && node.tagName !== tag[0].toUpperCase()) return false;
+      for (const [, className] of part.matchAll(/\.([a-z0-9_-]+)/gi)) if (!node.classList.contains(className)) return false;
+      for (const [, attr, expected] of part.matchAll(/\[([a-z0-9_-]+)(?:="([^"]*)")?\]/gi)) {
+        const value = node.getAttribute(attr);
+        if (value === null || (expected !== undefined && value !== expected)) return false;
+      }
+      if (/:not\(:disabled\)/.test(part) && node.disabled) return false;
+      return true;
+    };
+    const result = [];
+    const visit = (node) => {
+      for (const child of node.children) {
+        if (selector.split(",").some((part) => matchesOne(child, part.trim()))) result.push(child);
+        visit(child);
+      }
+    };
+    visit(this);
+    return result;
   }
-  querySelectorAll() { return []; }
   focus() { this.ownerDocument.activeElement = this; }
   pause() { this.pauseCalls += 1; }
   load() { this.loadCalls += 1; }
@@ -580,6 +661,19 @@ class FakeElement {
   close() { this.open = false; void this.dispatch("close"); }
   set src(value) { this._src = String(value); this.attributes.src = this._src; this.srcAssignments.push(this._src); }
   get src() { return this._src || ""; }
+  getBoundingClientRect() {
+    const left = this.offsetLeft - (this.parentElement && this.parentElement.classList.contains("row-track") ? this.parentElement.scrollLeft : 0);
+    return { left, right: left + 100, width: 100, top: 0, bottom: 100, height: 100 };
+  }
+  contains(node) { return node === this || this.children.some((child) => child.contains(node)); }
+  closest(selector) {
+    let node = this;
+    while (node) {
+      if (node.ownerDocument && node.ownerDocument.matches(node, selector)) return node;
+      node = node.parentElement;
+    }
+    return null;
+  }
 }
 
 const document = {
@@ -588,6 +682,17 @@ const document = {
   activeElement: null,
   listeners: new Map(),
   elements: new Map(),
+  matches(node, selector) {
+    const tag = selector.match(/^[a-z][a-z0-9-]*/i);
+    if (tag && node.tagName !== tag[0].toUpperCase()) return false;
+    for (const [, className] of selector.matchAll(/\.([a-z0-9_-]+)/gi)) if (!node.classList.contains(className)) return false;
+    for (const [, attr, expected] of selector.matchAll(/\[([a-z0-9_-]+)(?:="([^"]*)")?\]/gi)) {
+      const value = node.getAttribute(attr);
+      if (value === null || (expected !== undefined && value !== expected)) return false;
+    }
+    if (/:not\(:disabled\)/.test(selector) && node.disabled) return false;
+    return true;
+  },
   addEventListener(type, callback) {
     const listeners = this.listeners.get(type) || [];
     listeners.push(callback);
@@ -595,8 +700,16 @@ const document = {
   },
   getElementById(id) { return this.elements.get(id) || null; },
   createElement(tagName) { return new FakeElement(tagName, this); },
+  async dispatch(type, extra = {}) {
+    const event = { target: this, defaultPrevented: false, preventDefault() { this.defaultPrevented = true; }, ...extra };
+    for (const callback of this.listeners.get(type) || []) await callback(event);
+    return event;
+  },
 };
-for (const id of ids) document.elements.set(id, new FakeElement(id === "audio-player" ? "audio" : id === "video-player" ? "video" : "div", document));
+for (const id of ids) {
+  const tag = id === "audio-player" ? "audio" : id === "video-player" ? "video" : id === "search-inline" ? "input" : "div";
+  document.elements.set(id, new FakeElement(tag, document));
+}
 document.body = new FakeElement("body", document);
 const brandLink = document.createElement("a");
 brandLink.className = "brand";
@@ -606,9 +719,85 @@ document.elements.get("sidebar-note").append(document.createElement("span"), doc
 const calls = [];
 let grantReads = 0;
 const grantId = "preview-root";
+const featureMode = mode.startsWith("lotb-");
+let grantAvailable = true;
+const listingCalls = [];
+const rootFiles = mode === "lotb-cache"
+  ? Array.from({ length: 9 }, (_value, index) => `Image-${String(index + 1).padStart(2, "0")}.png`)
+  : mode === "lotb-rows"
+    ? ["Root #100%.jpg", "Root Poster.png"]
+    : mode === "lotb-revoke" ? ["Cached.png", "Pending.png"] : ["Sample Audio.wav"];
+const featureTree = {
+  "[]": { files: rootFiles, subFolders: mode === "lotb-rows" || mode === "lotb-revoke" ? ["00 Empty", "Mix", "Répertoire #%"] : [] },
+  '["00 Empty"]': { files: [], subFolders: [] },
+  '["Mix"]': { files: ["Crème 100%.mp3", "Couverture.png"], subFolders: ["Nested #%"] },
+  '["Répertoire #%"]': { files: ["Audio #100%.flac", "Clip #%.mkv"], subFolders: [] },
+  '["Nested #%"]': { files: ["Poster #2%.png"], subFolders: [] },
+};
+const ioObservers = [];
+class FakeIntersectionObserver {
+  constructor(callback, options) { this.callback = callback; this.options = options; this.targets = []; this.disconnected = false; ioObservers.push(this); }
+  observe(target) { this.targets.push(target); }
+  unobserve(target) { this.targets = this.targets.filter((item) => item !== target); }
+  disconnect() { this.disconnected = true; this.targets = []; }
+  intersect() {
+    if (!this.disconnected && this.targets.length) this.callback(this.targets.map((target) => ({ target, isIntersecting: true })), this);
+  }
+}
+const intersectVisible = () => ioObservers.forEach((observer) => observer.intersect());
+const intersectPreviewName = (name) => ioObservers.forEach((observer) => {
+  if (observer.disconnected) return;
+  const targets = observer.targets.filter((image) => {
+    try { return JSON.parse(image.dataset.previewPath || "[]").at(-1) === name; } catch (_ignored) { return false; }
+  });
+  if (targets.length) observer.callback(targets.map((target) => ({ target, isIntersecting: true })), observer);
+});
+const previewCalls = [];
+const previewSignals = [];
+const pendingPreviewReads = [];
+let maxPreviewConcurrent = 0;
+let previewActive = 0;
+const largePngBytes = Buffer.alloc(786_000);
+Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(largePngBytes);
+Buffer.from("IHDR", "ascii").copy(largePngBytes, 12);
+const largePngBase64 = largePngBytes.toString("base64");
+const tinyPngBase64 = Buffer.from("89504e470d0a1a0a0000000d494844520000000100000001", "hex").toString("base64");
 const location = new URL("http://preview.local/apps/guuu-media-center/assets/index.html");
 function response(status, body, url) {
   return { status, ok: status >= 200 && status < 300, url, json: async () => body };
+}
+function previewResponse(text, url, signal, pending) {
+  const bytes = new Uint8Array(Buffer.from(text, "utf8"));
+  let readCount = 0;
+  let released = false;
+  const release = () => { if (!released) { released = true; previewActive -= 1; } };
+  return {
+    status: 200,
+    ok: true,
+    url,
+    headers: { get(name) { return name.toLowerCase() === "content-length" ? String(bytes.length) : null; } },
+    body: {
+      getReader() {
+        return {
+          read() {
+            if (pending && readCount === 0) {
+              readCount += 1;
+              return new Promise((resolve, reject) => {
+                const onAbort = () => { release(); reject(new DOMException("Aborted", "AbortError")); };
+                if (signal) signal.addEventListener("abort", onAbort, { once: true });
+                pendingPreviewReads.push({ signal, resolve, reject, release });
+              });
+            }
+            if (readCount++ === 0) return Promise.resolve({ done: false, value: bytes });
+            release();
+            return Promise.resolve({ done: true });
+          },
+          cancel() { release(); return Promise.resolve(); },
+          releaseLock() {},
+        };
+      },
+    },
+  };
 }
 const window = {
   document,
@@ -616,36 +805,256 @@ const window = {
   requestAnimationFrame(callback) { callback(); },
   matchMedia() { return { matches: false }; },
   addEventListener() {},
+  scrollY: 0,
+  scrollTo(_x, y) { this.scrollY = y; },
+  IntersectionObserver: FakeIntersectionObserver,
+  AbortController,
+  TextDecoder,
+  atob,
+  btoa,
   fetch: async (url, options) => {
     calls.push({ url, options });
     if (url === "/peergos-api/v0/grants/") {
       grantReads += 1;
       const revoked = mode === "revoked" && grantReads > 1;
+      if (featureMode && !grantAvailable) return response(200, [], `${location.origin}${url}`);
       const grant = revoked
         ? { grantId, persist: true, write: false, granted: 100, stale: true }
         : { grantId, path: "/Private Library", persist: true, write: false, granted: 100, stale: false };
       return response(200, [grant], `${location.origin}${url}`);
     }
-    if (url === `/peergos-api/v0/folder/${grantId}/`) {
-      return response(200, { files: ["Sample Audio.wav"], subFolders: [] }, `${location.origin}${url}`);
+    if (url.startsWith(`/peergos-api/v0/folder/${grantId}/`)) {
+      const parsed = new URL(url, location.origin);
+      const prefix = `/peergos-api/v0/folder/${grantId}/`;
+      const segments = parsed.pathname.slice(prefix.length).split("/").filter(Boolean).map(decodeURIComponent);
+      if (parsed.searchParams.get("preview") === "true") {
+        previewCalls.push(segments.slice());
+        previewSignals.push(options.signal);
+        previewActive += 1;
+        maxPreviewConcurrent = Math.max(maxPreviewConcurrent, previewActive);
+        const name = segments.at(-1);
+        const pending = mode === "lotb-revoke" && name === "Pending.png" && previewCalls.filter((path) => path.at(-1) === name).length === 1;
+        const text = mode === "lotb-cache" ? largePngBase64 : tinyPngBase64;
+        return previewResponse(text, `${location.origin}${url}`, options.signal, pending);
+      }
+      listingCalls.push(segments.slice());
+      const listing = featureMode ? featureTree[JSON.stringify(segments)] : { files: ["Sample Audio.wav"], subFolders: [] };
+      if (!listing) return response(404, { error: "not-found" }, `${location.origin}${url}`);
+      return response(200, listing, `${location.origin}${url}`);
     }
     throw new Error(`Unexpected mock request: ${url}`);
   },
 };
 const context = { window, URL };
+context.Uint8Array = Uint8Array;
 vm.runInNewContext(fs.readFileSync(clientPath, "utf8"), context);
-vm.runInNewContext(fs.readFileSync(uiPath, "utf8"), context);
+const uiSource = fs.readFileSync(uiPath, "utf8").replace(
+  "  function initialize() {",
+  "  global.__testApi = { state, ui, renderRows, loadDirectory, toggleRow, updateView, navigateTo, openInfo, openMedia, saveLocationSession, restoreLocationSession, purgeGrantData, requestPreview, handleGridNavigation };\n  function initialize() {",
+);
+vm.runInNewContext(uiSource, context);
+const api = window.__testApi;
 const byId = (id) => document.getElementById(id);
+let waitNumber = 0;
 const waitFor = async (predicate) => {
+  const currentWait = ++waitNumber;
   for (let attempt = 0; attempt < 40; attempt += 1) {
     if (predicate()) return;
     await new Promise((resolve) => setImmediate(resolve));
   }
-  assert.fail("Timed out waiting for synthetic UI state");
+  assert.fail(`Timed out waiting for synthetic UI state #${currentWait}; listings=${JSON.stringify(listingCalls)} previews=${JSON.stringify(previewCalls.map((path) => path.at(-1)))} entryRows=${byId("entry-list").children.length} grantAvailable=${grantAvailable}`);
 };
 
 (async () => {
-  await waitFor(() => byId("entry-list").children.length === 1);
+  await waitFor(() => featureMode ? byId("entry-list").children.length > 0 : byId("entry-list").children.length === 1);
+  if (featureMode) {
+    const entries = byId("entry-list");
+    const textOf = (node) => [node.textContent, ...node.children.map(textOf)].filter(Boolean).join(" ");
+    const rowNamed = (name) => entries.querySelectorAll(".directory-row").find((row) => row.querySelector(".row-title-text")?.textContent === name);
+    const rowFileCards = (row) => row.querySelectorAll(".entry-card").map((card) => card.dataset.cardName);
+    const tick = () => new Promise((resolve) => setImmediate(resolve));
+    const trigger = (name) => intersectPreviewName(name);
+
+    if (mode === "lotb-rows") {
+      await waitFor(() => listingCalls.some((path) => JSON.stringify(path) === '["Mix"]') && rowNamed("Mix")?.querySelector(".row-toggle")?.getAttribute("aria-expanded") === "true");
+      assert.deepEqual(listingCalls, [[], ["00 Empty"], ["Mix"]], "le scan initial s’arrête au premier dossier non vide");
+      assert.equal(calls.some((call) => call.url.includes("Nested")), false, "aucune exploration récursive automatique");
+      assert.deepEqual(entries.querySelectorAll(".directory-row").map((row) => row.dataset.rowKey), [
+        '["folder","00 Empty"]', '["folder","Mix"]', '["folder","Répertoire #%"]', '["files"]',
+      ]);
+      assert.equal(rowNamed("Mix").querySelector(".row-toggle").getAttribute("aria-expanded"), "true");
+      assert.equal(rowNamed("00 Empty").querySelector(".row-toggle").getAttribute("aria-expanded"), "false");
+      assert.deepEqual(new Set(rowFileCards(rowNamed("Mix"))), new Set(["Nested #%", "Crème 100%.mp3", "Couverture.png"]));
+
+      await rowNamed("00 Empty").querySelector(".row-toggle").dispatch("click");
+      assert.equal(rowNamed("00 Empty").querySelector(".row-toggle").getAttribute("aria-expanded"), "true");
+      assert.equal(rowNamed("Mix").querySelector(".row-toggle").getAttribute("aria-expanded"), "true", "les accordéons gardent un état indépendant");
+      assert.match(textOf(rowNamed("00 Empty")), /Ce dossier ne contient aucun élément visible/);
+      await rowNamed("00 Empty").querySelector(".row-toggle").dispatch("click");
+
+      const mixTrack = rowNamed("Mix").querySelector(".row-track");
+      const galleryNames = rowFileCards(rowNamed("Mix"));
+      await byId("view-list").dispatch("click");
+      assert.equal(rowNamed("Mix").querySelector(".row-track").classList.contains("is-list"), true);
+      assert.deepEqual(rowFileCards(rowNamed("Mix")), galleryNames, "Galerie et Liste gardent les mêmes entrées");
+      await byId("view-gallery").dispatch("click");
+
+      byId("search-inline").value = "crème";
+      await byId("search-inline").dispatch("input");
+      assert.deepEqual(entries.querySelectorAll(".entry-title").map((title) => title.textContent), ["Crème 100%.mp3"]);
+      byId("search-inline").value = "";
+      await byId("search-inline").dispatch("input");
+
+      const strangeRow = rowNamed("Répertoire #%");
+      const strangeOpen = strangeRow.querySelector(".row-action");
+      entries.querySelectorAll(".directory-row").find((row) => row.dataset.rowKey === '["folder","Mix"]')
+        .querySelector(".row-track").scrollLeft = 77;
+      strangeOpen.focus();
+      window.scrollY = 321;
+      await strangeOpen.dispatch("click");
+      await waitFor(() => byId("listing-title").textContent === "Répertoire #%"
+        && entries.querySelectorAll(".entry-card").some((card) => card.dataset.cardName === "Audio #100%.flac"));
+      const encodedRequest = calls.find((call) => call.url.includes("R%C3%A9pertoire%20%23%25"));
+      assert.ok(encodedRequest, "les segments accents/espace/#/% sont encodés une seule fois dans le listing");
+      assert.equal(encodedRequest.url.includes("%2523"), false);
+      const audioCard = entries.querySelectorAll(".entry-card").find((card) => card.dataset.cardName === "Audio #100%.flac");
+      assert.ok(audioCard, `carte fichier introuvable; listings=${JSON.stringify(listingCalls)} rows=${JSON.stringify(entries.querySelectorAll(".directory-row").map((row) => ({ key: row.dataset.rowKey, cards: row.querySelectorAll(".entry-card").map((card) => card.dataset.cardName) })))}`);
+      await audioCard.querySelector(".entry-info").dispatch("click");
+      assert.equal(byId("info-name").textContent, "Audio #100%.flac");
+      assert.equal(byId("info-path").textContent, "Répertoire #% / Audio #100%.flac");
+      await byId("back-button").dispatch("click");
+      assert.equal(byId("info-dialog").open, false, "Retour ferme la fiche avant de remonter");
+      assert.equal(byId("listing-title").textContent, "Répertoire #%");
+      const callsBeforeMedia = calls.length;
+      await audioCard.querySelector(".entry-open").dispatch("click");
+      const expectedMedia = `${location.origin}/peergos-api/v0/folder/${grantId}/R%C3%A9pertoire%20%23%25/Audio%20%23100%25.flac`;
+      assert.equal(byId("audio-player").src, expectedMedia, "lecture directe sur URL du grant, segments encodés une fois");
+      assert.equal(calls.length, callsBeforeMedia, "ouvrir le média ne déclenche aucun fetch/blob du contenu");
+      await byId("back-button").dispatch("click");
+      assert.equal(byId("player-dialog").open, false, "Retour ferme le lecteur avant de remonter");
+      assert.equal(byId("listing-title").textContent, "Répertoire #%");
+      const videoCard = entries.querySelectorAll(".entry-card").find((card) => card.dataset.cardName === "Clip #%.mkv");
+      assert.ok(videoCard, "les extensions vidéo courantes sont proposées à l’ouverture native");
+      await videoCard.querySelector(".entry-open").dispatch("click");
+      assert.equal(byId("video-player").src, `${location.origin}/peergos-api/v0/folder/${grantId}/R%C3%A9pertoire%20%23%25/Clip%20%23%25.mkv`);
+      byId("video-player").error = { code: 4, message: "" };
+      await byId("video-player").dispatch("error");
+      await waitFor(() => byId("player-message-text").textContent.includes("MediaError 4"));
+      assert.match(byId("player-message-text").textContent, /format non pris en charge/i);
+      assert.equal(byId("retry-media").hidden, false, "l’échec de codec propose une reprise manuelle");
+      await byId("back-button").dispatch("click");
+      assert.equal(byId("player-dialog").open, false, "Retour ferme le lecteur en erreur");
+      await byId("back-button").dispatch("click");
+      await waitFor(() => byId("listing-title").textContent === "Private Library");
+      assert.equal(window.scrollY, 321, "le retour restaure le défilement de page");
+      const restoredMixTrack = rowNamed("Mix").querySelector(".row-track");
+      assert.equal(restoredMixTrack.scrollLeft, 77, "le retour restaure l’ancre horizontale de rangée");
+      assert.equal(document.activeElement.dataset.focusKey, strangeOpen.dataset.focusKey, "le focus revient à l’action d’ouverture");
+
+      const rootFilesRow = entries.querySelectorAll(".directory-row").find((row) => row.dataset.rowKey === '["files"]');
+      if (rootFilesRow.querySelector(".row-toggle").getAttribute("aria-expanded") !== "true") {
+        await rootFilesRow.querySelector(".row-toggle").dispatch("click");
+      }
+      const posterCard = entries.querySelectorAll(".entry-card").find((card) => card.dataset.cardName === "Root Poster.png");
+      assert.ok(posterCard);
+      const cardPreview = posterCard.querySelector("img.preview-image");
+      assert.equal(cardPreview.src.startsWith("http"), false, "une vignette ne reçoit jamais l’URL complète du média");
+      const callsBeforeImageOpen = calls.length;
+      await posterCard.querySelector(".entry-open").dispatch("click");
+      assert.equal(byId("image-player").src, `${location.origin}/peergos-api/v0/folder/${grantId}/Root%20Poster.png`, "l’original image est affecté au lecteur uniquement après clic");
+      assert.equal(calls.length, callsBeforeImageOpen, "l’ouverture plein format reste une URL directe, sans fetch applicatif");
+      await byId("close-player").dispatch("click");
+
+      const mixCards = rowNamed("Mix").querySelectorAll(".entry-card");
+      const firstAction = mixCards[0].querySelector(".entry-open") || mixCards[0].querySelector(".entry-info");
+      const secondAction = mixCards[1].querySelector(".entry-open") || mixCards[1].querySelector(".entry-info");
+      firstAction.focus();
+      const arrow = await document.dispatch("keydown", { target: firstAction, key: "ArrowRight" });
+      assert.equal(arrow.defaultPrevented, true);
+      assert.equal(document.activeElement, secondAction, "flèche droite déplace le focus à la carte voisine");
+      const beforeInputFocus = document.activeElement;
+      const inputArrow = await document.dispatch("keydown", { target: byId("search-inline"), key: "ArrowRight" });
+      assert.equal(inputArrow.defaultPrevented, false, "les flèches dans la recherche ne sont pas interceptées");
+      assert.equal(document.activeElement, beforeInputFocus);
+
+      const listingCount = listingCalls.length;
+      assert.equal(listingCalls.some((path) => path.length > 1), false, "aucun listing récursif au-delà du dossier explicitement ouvert");
+      assert.ok(listingCount >= 4);
+      return;
+    }
+
+    if (mode === "lotb-cache") {
+      await waitFor(() => entries.querySelectorAll(".directory-row").some((row) => row.dataset.rowKey === '["files"]'));
+      const fileRow = entries.querySelectorAll(".directory-row").find((row) => row.dataset.rowKey === '["files"]');
+      assert.ok(fileRow, "les fichiers seuls ont une rangée virtuelle directe");
+      assert.equal(fileRow.querySelector(".row-title-text").textContent, "Private Library", "une racine fichiers-seuls porte le nom de la racine");
+      const images = () => entries.querySelectorAll("img.preview-image");
+      assert.equal(images().length, 9);
+      assert.ok(images().every((image) => image.src === ""), "les vignettes ne chargent rien avant visibilité");
+      assert.equal(previewCalls.length, 0);
+      for (const name of rootFiles.slice(0, 8)) trigger(name);
+      await waitFor(() => previewCalls.length === 8 && images().filter((image) => image.src.startsWith("data:image/png;base64,")).length === 8);
+      assert.ok(images().every((image) => image.src === "" || image.src.startsWith("data:image/")), "aucune image de carte ne reçoit l’URL originale");
+      assert.ok(maxPreviewConcurrent <= 2, "la concurrence des miniatures est plafonnée à deux");
+
+      api.renderRows();
+      trigger(rootFiles[0]); // cache hit: promotion LRU
+      trigger(rootFiles[8]); // dépasse le budget: l’entrée la moins récente est évincée
+      await waitFor(() => previewCalls.length === 9 && images().filter((image) => image.src.startsWith("data:image/png;base64,")).length === 9);
+      assert.ok(api.state.previewCacheSize <= 8 * 1024 * 1024, "le cache URI global reste sous 8 MiB");
+      api.renderRows();
+      trigger(rootFiles[0]);
+      trigger(rootFiles[1]);
+      await waitFor(() => previewCalls.length === 10);
+      assert.equal(previewCalls.filter((path) => path.at(-1) === rootFiles[0]).length, 1, "le hit a promu l’entrée la plus ancienne");
+      assert.equal(previewCalls.filter((path) => path.at(-1) === rootFiles[1]).length, 2, "la LRU a évincé la deuxième entrée au-delà des 8 MiB");
+      return;
+    }
+
+    if (mode === "lotb-revoke") {
+      await waitFor(() => listingCalls.some((path) => JSON.stringify(path) === '["Mix"]'));
+      const fileRow = entries.querySelectorAll(".directory-row").find((row) => row.dataset.rowKey === '["files"]');
+      assert.ok(fileRow, `rangée fichiers introuvable; rows=${JSON.stringify(entries.querySelectorAll(".directory-row").map((row) => ({ key: row.dataset.rowKey, title: row.querySelector(".row-title-text")?.textContent })))}`);
+      assert.deepEqual(api.state.listing.files, ["Cached.png", "Pending.png"]);
+      assert.deepEqual(api.state.listing.subFolders, ["00 Empty", "Mix", "Répertoire #%"]);
+      assert.deepEqual(entries.querySelectorAll(".directory-row").map((row) => row.dataset.rowKey), ['["folder","00 Empty"]', '["folder","Mix"]', '["folder","Répertoire #%"]', '["files"]']);
+      await fileRow.querySelector(".row-toggle").dispatch("click");
+      await waitFor(() => entries.querySelectorAll("img.preview-image").some((image) => image.dataset.previewPath && JSON.parse(image.dataset.previewPath).at(-1) === "Pending.png"));
+      trigger("Cached.png");
+      await waitFor(() => previewCalls.filter((path) => path.at(-1) === "Cached.png").length === 1 && entries.querySelectorAll("img.preview-image").some((image) => image.dataset.grantId === grantId && image.src.startsWith("data:image/")));
+      trigger("Pending.png");
+      await waitFor(() => pendingPreviewReads.length === 1);
+      const oldImages = entries.querySelectorAll("img.preview-image");
+      const cachedImage = oldImages.find((image) => image.closest(".entry-card")?.dataset.cardName === "Cached.png");
+      const pendingImage = oldImages.find((image) => image.closest(".entry-card")?.dataset.cardName === "Pending.png");
+      assert.ok(cachedImage.src.startsWith("data:image/"));
+      assert.equal(pendingImage.src, "");
+
+      grantAvailable = false;
+      await document.dispatch("visibilitychange");
+      await waitFor(() => byId("welcome-panel").hidden === false);
+      assert.equal(previewSignals.find((signal, index) => previewCalls[index].at(-1) === "Pending.png").aborted, true, "la révocation annule le GET preview déjà engagé");
+      assert.equal(cachedImage.src, "", "la révocation retire la vignette déjà chargée");
+      assert.equal(pendingImage.src, "", "aucune vignette en vol n’est appliquée après révocation");
+      assert.equal(entries.querySelectorAll("img.preview-image").length, 0, "le DOM dérivé du grant est purgé");
+      assert.equal(api.state.previewCacheSize, 0, "la révocation libère le budget des aperçus");
+
+      await waitFor(() => api.state.previewActive === 0);
+      assert.equal(pendingImage.src, "", "la résolution tardive reste invalidée");
+      grantAvailable = true; // même ID réautorisé
+      await document.dispatch("visibilitychange");
+      await waitFor(() => entries.querySelectorAll(".directory-row").some((row) => row.dataset.rowKey === '["files"]'));
+      const reactivatedFileRow = entries.querySelectorAll(".directory-row").find((row) => row.dataset.rowKey === '["files"]');
+      await reactivatedFileRow.querySelector(".row-toggle").dispatch("click");
+      await waitFor(() => entries.querySelectorAll("img.preview-image").length === 2);
+      trigger("Cached.png");
+      trigger("Pending.png");
+      await waitFor(() => previewCalls.filter((path) => path.at(-1) === "Cached.png").length === 2
+        && previewCalls.filter((path) => path.at(-1) === "Pending.png").length === 2
+        && entries.querySelectorAll("img.preview-image").every((image) => image.src.startsWith("data:image/")));
+      return;
+    }
+  }
   assert.equal(grantReads, 1, "le démarrage doit lire les grants une fois");
   assert.deepEqual(calls.map((call) => call.url), [
     "/peergos-api/v0/grants/",
@@ -653,7 +1062,7 @@ const waitFor = async (predicate) => {
   ]);
   assert.ok(calls.every((call) => call.options.method === "GET"));
 
-  await byId("entry-list").children[0].dispatch("click");
+  await byId("entry-list").querySelector(".entry-open").dispatch("click");
   const audio = byId("audio-player");
   const expectedMediaUrl = `${location.origin}/peergos-api/v0/folder/${grantId}/Sample%20Audio.wav`;
   assert.equal(audio.src, expectedMediaUrl, "le lecteur natif reçoit directement l’URL du grant");
@@ -685,7 +1094,7 @@ const waitFor = async (predicate) => {
     assert.equal(byId("player-dialog").open, true, "le lecteur reste ouvert si le grant est actif");
     assert.equal(audio.src, "", "aucune nouvelle lecture n’est lancée automatiquement");
     assert.equal(audio.hidden, true);
-    assert.match(byId("player-message-text").textContent, /Fichier absent ou format incompatible/i);
+    assert.match(byId("player-message-text").textContent, /absent ou le média est incompatible/i);
     assert.equal(calls.length, 3, "aucune requête média ou retry automatique");
 
     await byId("retry-media").dispatch("click");
@@ -716,6 +1125,15 @@ const waitFor = async (predicate) => {
 
     def test_active_grant_offers_only_a_manual_media_retry(self) -> None:
         self.run_ui_scenario("active")
+
+    def test_lot_b_directory_rows_navigation_and_focus_contracts(self) -> None:
+        self.run_ui_scenario("lotb-rows")
+
+    def test_lot_b_preview_cache_budget_and_lru_eviction(self) -> None:
+        self.run_ui_scenario("lotb-cache")
+
+    def test_lot_b_revocation_purges_cached_and_inflight_previews(self) -> None:
+        self.run_ui_scenario("lotb-revoke")
 
 
 if __name__ == "__main__":
