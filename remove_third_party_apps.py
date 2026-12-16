@@ -7,7 +7,7 @@ import argparse
 import re
 import sys
 from dataclasses import dataclass
-from typing import Callable, Protocol, Sequence
+from typing import Callable, Mapping, Protocol, Sequence
 
 from peerguuu import SetupError, read_env, required
 from provision_apps import (
@@ -23,9 +23,10 @@ from provision_apps import (
 
 SAFE_USERNAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,31}\Z")
 SAFE_APP_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}\Z")
+SAFE_REMOTE_COMPONENT = re.compile(r"[A-Za-z0-9._-]{1,128}\Z")
 LONG_ENTRY = re.compile(
-    r"^(?P<mode>[d-][rw-][rw-]) {2}.{9} {2}"
-    r"\d{4}-\d{2}-\d{2} \d{2}:\d{2} {2}(?P<name>.+)$"
+    r"^(?P<mode>[d-][rw-][rw-]) {2}(?P<size>.{9}) {2}"
+    r"(?P<modified>\d{4}-\d{2}-\d{2} \d{2}:\d{2}) {2}(?P<name>.+)$"
 )
 ANSI_ESCAPE = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|[=>])")
 DELETE_DIRECTORY_PROMPT = re.compile(
@@ -41,6 +42,18 @@ class RemovalError(RuntimeError):
 class RemoteEntry:
     name: str
     is_directory: bool
+    size: str | None = None
+    modified: str | None = None
+
+
+@dataclass(frozen=True, order=True)
+class SnapshotEntry:
+    """One app-tree node; Peergos reports humanized size and minute precision mtime."""
+
+    relative_path: str
+    is_directory: bool
+    size: str | None
+    modified: str | None
 
 
 class RemovalClient(Protocol):
@@ -76,7 +89,13 @@ def parse_long_listing(output: str, *, validate_names: bool = True) -> list[Remo
             raise RemovalError("Nom d'entrée distant mal formé; arrêt sans suppression.")
         if validate_names and is_directory and not SAFE_APP_ID.fullmatch(name):
             raise RemovalError("Nom direct sous `.apps` mal formé; arrêt sans suppression.")
-        entries.append(RemoteEntry(name=name, is_directory=is_directory))
+        raw_size = match.group("size").strip()
+        entries.append(RemoteEntry(
+            name=name,
+            is_directory=is_directory,
+            size=None if raw_size == "-" else raw_size,
+            modified=match.group("modified"),
+        ))
     return entries
 
 
@@ -147,6 +166,60 @@ def inventory_removable_app_dirs(client: RemovalClient, username: str) -> list[s
     return sorted(removable)
 
 
+def snapshot_app_tree(
+    client: RemovalClient,
+    username: str,
+    app_id: str,
+) -> tuple[SnapshotEntry, ...]:
+    """Capture the app directory and every descendant by relative path and metadata.
+
+    Peergos formats file sizes for display and reports modification times only to
+    the minute. A same-name/type change with a size collision and same-minute mtime
+    can therefore evade this snapshot comparison.
+    """
+    root = apps_root(username)
+    if not SAFE_APP_ID.fullmatch(app_id):
+        raise RemovalError("Identifiant d'application mal formé; snapshot refusé.")
+    root_entries = client.list_directory(root)
+    if root_entries is None:
+        raise RemovalError("Le dossier `.apps` a disparu avant le snapshot.")
+    matches = [entry for entry in root_entries if entry.name == app_id]
+    if len(matches) != 1 or not matches[0].is_directory:
+        raise RemovalError(f"Le dossier cible {app_id} est absent ou son type a changé.")
+
+    app_path = f"{root}/{app_id}"
+    nodes = [SnapshotEntry(".", True, matches[0].size, matches[0].modified)]
+
+    def walk(directory: str, relative_parent: str) -> None:
+        entries = client.list_directory(directory)
+        if entries is None:
+            raise RemovalError(f"Un répertoire a disparu pendant le snapshot: {relative_parent}.")
+        directory_name = directory.rsplit("/", 1)[-1]
+        if len(entries) == 1 and not entries[0].is_directory and entries[0].name == directory_name:
+            raise RemovalError(f"Le type d'un répertoire a changé pendant le snapshot: {relative_parent}.")
+        seen: set[str] = set()
+        for entry in entries:
+            if (
+                not entry.name
+                or entry.name in {".", ".."}
+                or "/" in entry.name
+                or any(ord(char) < 32 or ord(char) == 127 for char in entry.name)
+            ):
+                raise RemovalError(f"Nom de chemin mal formé dans le snapshot: {relative_parent}.")
+            if entry.is_directory and not SAFE_REMOTE_COMPONENT.fullmatch(entry.name):
+                raise RemovalError(f"Nom de répertoire non pris en charge dans le snapshot: {relative_parent}.")
+            if entry.name in seen:
+                raise RemovalError(f"Entrées ambiguës pendant le snapshot: {relative_parent}.")
+            seen.add(entry.name)
+            relative_path = entry.name if relative_parent == "." else f"{relative_parent}/{entry.name}"
+            nodes.append(SnapshotEntry(relative_path, entry.is_directory, entry.size, entry.modified))
+            if entry.is_directory:
+                walk(f"{directory}/{entry.name}", relative_path)
+
+    walk(app_path, ".")
+    return tuple(sorted(nodes))
+
+
 def preview_third_party_app_removal(client: RemovalClient, username: str) -> list[str]:
     """Read-only inventory used by both preview and the explicit apply flow."""
     return inventory_removable_app_dirs(client, username)
@@ -158,8 +231,9 @@ def apply_third_party_app_removal(
     app_ids: Sequence[str],
     *,
     session_factory: Callable[[], RemovalClient],
+    expected_snapshots: Mapping[str, tuple[SnapshotEntry, ...]],
 ) -> list[str]:
-    """Delete a fresh preview batch, reconnect after each rm, then verify its absence."""
+    """Remove only snapshotted trees, reconnect after each rm, and verify exact absence."""
     root = apps_root(username)
     selected = list(app_ids)
     if any(not isinstance(app_id, str) or not SAFE_APP_ID.fullmatch(app_id) for app_id in selected):
@@ -168,6 +242,8 @@ def apply_third_party_app_removal(
         raise RemovalError("La liste ciblée contient des doublons; aucune suppression lancée.")
     if selected != sorted(selected):
         raise RemovalError("La liste ciblée doit être triée comme l'aperçu; aucune suppression lancée.")
+    if set(expected_snapshots) != set(selected):
+        raise RemovalError("Les snapshots ne correspondent pas au lot prévisualisé; aucune suppression lancée.")
 
     fresh = inventory_removable_app_dirs(client, username)
     if selected != fresh:
@@ -178,6 +254,13 @@ def apply_third_party_app_removal(
     try:
         for index, app_id in enumerate(selected):
             path = f"{root}/{app_id}"
+            current_inventory = inventory_removable_app_dirs(current_client, username)
+            if current_inventory != selected[index:]:
+                raise RemovalError("L’inventaire courant diffère du lot prévisualisé; arrêt avant la suppression.")
+            current_snapshot = snapshot_app_tree(current_client, username, app_id)
+            if current_snapshot != expected_snapshots[app_id]:
+                raise RemovalError(f"Le snapshot de {app_id} a changé depuis l’aperçu; suppression arrêtée.")
+
             current_client.remove_directory_recursively(path)
             close = getattr(current_client, "close", None)
             if callable(close):
@@ -187,6 +270,9 @@ def apply_third_party_app_removal(
             except Exception as exc:
                 raise RemovalError("Impossible de rouvrir la session Peergos pour vérifier le nettoyage.") from exc
 
+            direct_entries = current_client.list_directory(root)
+            if direct_entries is None or any(entry.name == app_id for entry in direct_entries):
+                raise RemovalError(f"L’entrée `.apps/{app_id}` est encore présente sur une session fraîche.")
             expected_remaining = selected[index + 1 :]
             remaining = inventory_removable_app_dirs(current_client, username)
             if remaining != expected_remaining:
@@ -212,7 +298,15 @@ class PeergosCliRemovalClient:
         self.child.close()
 
     def list_directory(self, path: str) -> list[RemoteEntry] | None:
-        if not path.startswith("/") or any(not SAFE_APP_ID.fullmatch(part) and part != ".apps" for part in path.split("/")[1:]):
+        parts = path.split("/")[1:] if path.startswith("/") else []
+        safe_path = (
+            len(parts) >= 2
+            and bool(SAFE_USERNAME.fullmatch(parts[0]))
+            and parts[1] == ".apps"
+            and (len(parts) == 2 or bool(SAFE_APP_ID.fullmatch(parts[2])))
+            and all(part not in {".", ".."} and SAFE_REMOTE_COMPONENT.fullmatch(part) for part in parts[3:])
+        )
+        if not safe_path:
             raise RemovalError("Chemin Peergos mal formé; aucun appel CLI exécuté.")
         command = f"ls -l {path}"
         output = normalize_cli_listing_output(
@@ -263,7 +357,21 @@ def run_cleanup(
     if not apply or not targets:
         print("Aucune suppression exécutée.", flush=True)
         return 0
-    confirmation = input_fn("Pour supprimer exactement cette liste, saisissez DELETE: ")
+    expected_snapshots = {
+        app_id: snapshot_app_tree(client, username, app_id)
+        for app_id in targets
+    }
+    print(
+        "Comparaison avant suppression: chemin, type, taille affichée et mtime à la minute. "
+        "Une modification de même taille affichée pendant la même minute peut ne pas être détectée. "
+        "Les fichiers masqués omis par `ls -l` ne sont pas inclus dans le snapshot.",
+        flush=True,
+    )
+    try:
+        confirmation = input_fn("Pour supprimer exactement cette liste, saisissez DELETE: ")
+    except EOFError:
+        print("Entrée fermée; aucune suppression exécutée.", flush=True)
+        return 0
     if confirmation != "DELETE":
         print("Confirmation absente; aucune suppression exécutée.", flush=True)
         return 0
@@ -274,6 +382,7 @@ def run_cleanup(
         username,
         targets,
         session_factory=session_factory,
+        expected_snapshots=expected_snapshots,
     )
     print(f"Suppression vérifiée: {len(removed)} dossier(s).", flush=True)
     return 0
