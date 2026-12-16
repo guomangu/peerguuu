@@ -1,6 +1,6 @@
 .env
 peergos-data/
-community-apps/
+peergos-apps/
 *.log
 __pycache__/
 Mémoire.md

@@ -1,26 +1,24 @@
 # Peergos portable — peerguuu
 
-Cette installation utilise Peergos web-ui **v1.46.0** (image officielle épinglée), ses données locales dans `peergos-data/`, les archives communautaires extraites dans `community-apps/` et un service systemd utilisateur.
+Cette installation utilise Peergos web-ui **v1.46.0** (image officielle épinglée), ses données dans `peergos-data/` et un service systemd utilisateur. Le seul paquet applicatif maintenu ici est GUUU Media Center, dont la source est `apps/guuu-media-center/`.
 
 ## Démarrer
 
 Depuis ce dossier, lancer `./start.sh`. Le script installe ou actualise `~/.config/systemd/user/peerguuu.service`, l'active au démarrage puis le redémarre. Le service lance le conteneur Podman nommé `peergos` avec `Restart=always`.
 
-Au démarrage, l'image épinglée est vérifiée dans Podman et téléchargée avec `podman pull` si elle est absente. Après le démarrage du serveur, le provisionneur vérifie les applications du compte et n'importe que celles qui manquent.
+Au démarrage, l'image épinglée est vérifiée dans Podman et téléchargée avec `podman pull` si elle est absente. Le provisionneur prépare `peergos-apps/` à partir de la source suivie `apps/guuu-media-center/`, puis monte ce staging généré et ignoré par Git en lecture seule au chemin d'applications attendu par Peergos dans le conteneur (`/opt/peergos/community-apps`). Il y importe ou met à jour le paquet GUUU Media Center.
 
 Les accès configurés sont `http://10.8.0.4:8888` et [https://guuu.fr](https://guuu.fr). Le port Peergos secondaire `3333` et le port P2P TCP `4001` conservent les liaisons de l'instance remplacée.
 
 Le compte `peerguuu` déjà créé se connecte au provisionneur pour importer les applications manquantes. Son mot de passe est conservé uniquement dans `.env` en mode `0600`; ce fichier et les données ne sont pas suivis par Git. L'option `-admin-usernames` de Peergos autorise ce compte à approuver les demandes locales d'espace de stockage. Elle ne donne pas un accès global à tous les comptes.
 
-## Applications communautaires
+## GUUU Media Center
 
-Les 26 dossiers indiqués sont fournis dans `community-apps/` depuis [`Peergos/example-apps`](https://github.com/Peergos/example-apps/tree/0d56b6ed6db535e9095492c0e0a5ef5726a1c2b7), révision épinglée. Le service importe les applications manquantes sous le compte `peerguuu` à chaque démarrage. Peergos v1.46.0 intègre déjà Address Book; ce dossier est conservé comme source mais la copie personnalisée est ignorée. Chat est réservé par Peergos à sa galerie d'applications; le script le récupère uniquement depuis `/peergos/recommended-apps/chat` s'il est disponible.
+Le paquet installable Peergos est construit depuis `apps/guuu-media-center/`. `peergos-apps/` est un répertoire de staging généré, ignoré par Git et monté en lecture seule dans le conteneur sous le chemin d'applications attendu par Peergos. Il ne constitue pas une source de code à modifier.
 
-Le provisionneur applique aussi des corrections locales versionnées à VLC.js, Album, Document Viewer et Forum et les synchronise quand la version installée est plus ancienne. Forum et Album sont des modèles de conversation : pour les ouvrir, utiliser **Partager** sur leur icône du Launcher afin de créer ou choisir une conversation. Album affiche maintenant une explication si aucune conversation n'est transmise ou si son initialisation n'aboutit pas. Peergos demandera les permissions déclarées par chaque app; Album demande aussi de choisir le dossier photo auquel il doit accéder.
+Le provisionneur n'importe et ne met à jour que GUUU Media Center. Le retrait des sources d'applications communautaires de ce dépôt ne désinstalle aucune application déjà présente dans le compte Peergos et ne modifie ni ne nettoie `peergos-data/`. Les applications personnelles installées dans Peergos restent sous le contrôle du compte.
 
-Document Viewer peut être lancé depuis le Launcher et propose alors le sélecteur Peergos pour ouvrir un fichier DOCX ou ODT; il reste aussi accessible depuis le menu d'un fichier associé. Device Capture utilise le sélecteur de capture fourni par l'appareil. L'avertissement de console `focus-without-user-activation` provient de la sandbox Peergos et n'est pas, à lui seul, une erreur de capture.
-
-L'import ne donne aucune autorisation d'accès aux fichiers, contacts, messages ou à la boîte mail. Peergos demande les autorisations nécessaires lors de l'utilisation de chaque application. Les applications personnalisées fonctionnent dans l'isolation prévue par [la documentation Peergos](https://book.peergos.org/features/apps.html).
+Le paquet utilise l'isolation et les autorisations Peergos; la bibliothèque média n'est accessible qu'après sélection/approbation d'un dossier par l'utilisateur. Voir [la documentation Peergos sur les applications](https://book.peergos.org/features/apps.html).
 
 ## Exploitation
 
