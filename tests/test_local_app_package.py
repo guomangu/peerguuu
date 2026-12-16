@@ -213,7 +213,7 @@ class LocalAppPackageTests(unittest.TestCase):
             patch("provision_apps.relabel_local_app_staging", side_effect=relabel_after_copy),
             patch("provision_apps.read_env", side_effect=read_environment),
             patch("provision_apps.login", side_effect=login),
-            patch("provision_apps.install_apps", side_effect=install),
+            patch("provision_apps.sync_apps", side_effect=install),
             redirect_stdout(io.StringIO()),
         ):
             self.assertEqual(provision_apps.main(), 0)

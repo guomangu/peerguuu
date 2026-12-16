@@ -5,6 +5,8 @@
 
 Le 16 décembre 2026, l’utilisateur a demandé de supprimer tous les modules communautaires tiers du projet et du compte Peergos actif, sans conserver leurs données; seuls les modules dont GUUU possède le code sont à garder. Cette instruction directe remplace, pour ces applications sous `/{username}/.apps`, la phrase ci-dessous demandant de ne pas supprimer les applications personnelles installées. Elle ne s’étend pas aux fichiers situés hors de ces dossiers ni au volume serveur `peergos-data/`. Le nettoyage autorisé du compte actif est terminé; voir `Mémoire.md` pour sa preuve et ses limites.
 
+Le même jour, l’utilisateur a demandé que le développement soit visible sur `guuu.fr` (Peergos actif, port 8888). Il autorise la préparation du paquet GUUU Media Center et son ajout via l’interface d’application personnalisée. Une copie source sous `/{username}/.apps/guuumediacenter` ne vaut pas installation; le Launcher doit confirmer l’application installée. Cette portée remplace la restriction de l’instance de test au §1.5 pour l’installation de cette seule application. Préserver `data/`; aucun autre paquet, grant ni média privé ne peut être lu, modifié ou redémarré dans ce cadre. Les tests de données restent synthétiques; l’installation ne vaut pas validation d’un vrai grant ou média.
+
 ## Mission de développement
 
 Développe, teste et livre **un seul module communautaire Peergos nommé GUUU Media Center**. L’utilisateur choisit un média dans sa bibliothèque, le lit dans GUUU avec le lecteur HTML5 natif de Peergos et les commandes personnalisées GUUU et peut transférer la lecture vers une télévision avec Streaming LAN Cast (SLC). Il retrouve ensuite sa position et sa bibliothèque. Conserve une identité d’application, un manifeste, une interface responsive et un modèle de progression commun.
@@ -35,7 +37,7 @@ La maquette illustre la galerie. Ajouter aux cartes vidéo l’action « Diffuse
 2. Prendre pour références la spécification technique Drive + Media Center (§6.2), GUUU_AUDIT_DRIVE_MEDIA_CENTER.md et GUUU_Integration_Peergos_26_modules.md. Vérifier les risques de l’audit dans le code avant de conclure à un défaut.
 3. Cette demande donne priorité aux dossiers réels sur la bannière aléatoire et aux cinq sources sans clé sur TMDb. Préserver la lecture des anciennes fiches. Ne demander aucune clé TMDb. « Reprendre la lecture » peut rester une rangée personnelle distincte, désactivable. Intégrer la commande de diffusion au lecteur GUUU selon le chapitre 10. Les autres modules restent indépendants.
 4. Livrer le paquet GUUU et deux outils facultatifs. Le compagnon de diffusion est facultatif et indépendant de l’enrichissement. Le paquet Peergos fonctionne seul. L’outil d’enrichissement, exécutable sur un poste de confiance, prépare des fichiers importables. Aucun fork, serveur GUUU, montage de disque, accès S3, proxy, CDN, installation Python ou FFmpeg ne doit être requis pour utiliser le paquet de base.
-5. Travailler sur des données de démonstration et une instance de test autorisée. Préserver les originaux. La publication publique et le déploiement en production font l’objet d’une décision distincte.
+5. Travailler sur des données de démonstration et une instance autorisée. Préserver les originaux. Pour le périmètre réduit de la directive utilisateur ci-dessus, fournir le paquet GUUU à l’interface d’ajout d’application personnalisée de Peergos afin de rendre l’interface visible; les essais de grants, médias privés et streaming réel demandent toujours un environnement de test autorisé.
 
 ## 2. Parcours de référence
 

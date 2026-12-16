@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Import and update tracked local apps in an already-created Peergos account."""
+"""Synchronize tracked app source files to an existing Peergos account."""
 
 from __future__ import annotations
 
@@ -395,7 +395,7 @@ def sync_local_app(child: PtyProcess, folder: Path, folder_name: str, dest: str)
     """Update tracked package assets in place without touching Peergos app data/."""
     _, expected_version = local_app_manifest(folder_name, folder)
     if remote_manifest_version(child, f"{dest}/peergos-app.json") == expected_version:
-        print(f"Déjà à jour: {folder_name} ({expected_version}).", flush=True)
+        print(f"Sources déjà synchronisées: {folder_name} ({expected_version}).", flush=True)
         return
 
     for local_path in local_app_package_files(folder):
@@ -408,7 +408,7 @@ def sync_local_app(child: PtyProcess, folder: Path, folder_name: str, dest: str)
             raise ProvisionError(f"Impossible de mettre à jour {folder_name}.")
     if remote_manifest_version(child, f"{dest}/peergos-app.json") != expected_version:
         raise ProvisionError(f"La version mise à jour de {folder_name} n'a pas été confirmée.")
-    print(f"Mise à jour des ressources uniquement: {folder_name} ({expected_version}).", flush=True)
+    print(f"Sources synchronisées: {folder_name} ({expected_version}).", flush=True)
 
 
 def app_id_from_manifest(folder: Path) -> str:
@@ -433,11 +433,12 @@ def app_id_from_manifest(folder: Path) -> str:
     return name
 
 
-def install_apps(
+def sync_apps(
     values: dict[str, str],
     child: PtyProcess,
     prepared_local_apps: dict[str, tuple[str, list[str]]],
 ) -> None:
+    """Sync package sources under Peergos .apps without registering a Launcher app."""
     if not prepared_local_apps:
         return
     username = required(values, "PEERGOS_ADMIN_USERNAME")
@@ -461,14 +462,14 @@ def install_apps(
         source = f"/opt/peergos/community-apps/import/{app_id}"
         output = run_command(child, f"put --skip-existing {source} {apps_root}", timeout=1800)
         if "Failed to execute put" in output or "Successfully uploaded" not in output:
-            raise ProvisionError("Échec de l’import de GUUU Media Center.")
+            raise ProvisionError("Échec de la synchronisation des sources GUUU Media Center.")
         if not remote_exists(child, f"{dest}/data"):
             result = run_command(child, f"mkdir {dest}/data", timeout=120)
             if "Failed" in result and not remote_exists(child, f"{dest}/data"):
                 raise ProvisionError("Impossible de préparer les données privées de GUUU Media Center.")
         if remote_manifest_version(child, f"{dest}/peergos-app.json") != version:
-            raise ProvisionError("La version importée de GUUU Media Center n’a pas été confirmée.")
-        print(f"Importée: {folder_name} ({app_id}, {version}).", flush=True)
+            raise ProvisionError("La version synchronisée de GUUU Media Center n’a pas été confirmée.")
+        print(f"Sources synchronisées: {folder_name} ({app_id}, {version}).", flush=True)
 
 
 def main() -> int:
@@ -480,7 +481,7 @@ def main() -> int:
         values = read_env()
         child = login(values)
         try:
-            install_apps(values, child, local_apps)
+            sync_apps(values, child, local_apps)
         finally:
             child.close()
         return 0

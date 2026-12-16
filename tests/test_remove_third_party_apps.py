@@ -819,29 +819,29 @@ class ThirdPartyAppRemovalTests(unittest.TestCase):
             patch("provision_apps.prepare_local_app_sources", return_value={"guuu-media-center": ()}),
             patch("provision_apps.read_env", return_value={}),
             patch("provision_apps.login", return_value=child),
-            patch("provision_apps.install_apps") as install_apps,
+            patch("provision_apps.sync_apps") as sync_apps,
             patch.object(remove_third_party_apps, "main") as cleanup_main,
         ):
             self.assertEqual(provision_apps.main(), 0)
 
-        install_apps.assert_called_once()
+        sync_apps.assert_called_once()
         cleanup_main.assert_not_called()
         self.assertTrue(child.closed)
 
-    def test_provisioner_without_local_sources_skips_login_and_install(self) -> None:
+    def test_provisioner_without_local_sources_skips_login_and_sync(self) -> None:
         import provision_apps
 
         with (
             patch("provision_apps.prepare_local_app_sources", return_value={}),
             patch("provision_apps.read_env") as read_env,
             patch("provision_apps.login") as login,
-            patch("provision_apps.install_apps") as install_apps,
+            patch("provision_apps.sync_apps") as sync_apps,
         ):
             self.assertEqual(provision_apps.main(), 0)
 
         read_env.assert_not_called()
         login.assert_not_called()
-        install_apps.assert_not_called()
+        sync_apps.assert_not_called()
 
     def test_provisioner_local_source_set_contains_only_guuu(self) -> None:
         self.assertEqual(

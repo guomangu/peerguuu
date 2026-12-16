@@ -19,9 +19,13 @@ Le script `peerguuu.py` crée le répertoire hôte `peergos-apps/` s’il manque
 
 ## Import et mises à jour
 
-`provision_apps.py` importe ou met à jour seulement les applications déclarées dans `LOCAL_APP_SOURCES`. Un premier import va dans le dossier `.apps` du compte de provisionnement. Une mise à jour envoie les nouveaux assets puis le manifeste; l’identifiant/version distante est contrôlé et la version n’est écrite qu’après les assets. Les fichiers d’asset anciens qui ne sont plus référencés ne sont pas supprimés. Aucun chemin de suppression ou de remplacement récursif n’est utilisé par le provisionneur.
+`provision_apps.py` synchronise les fichiers source des seules applications déclarées dans `LOCAL_APP_SOURCES` sous `/.apps`. Cette copie sert de source Peergos et ne suffit pas à installer l’application dans le Launcher. L’ajout/install de l’app se fait par l’interface Peergos d’application personnalisée. Une mise à jour source envoie les nouveaux assets puis le manifeste; l’identifiant/version distante est contrôlé et la version n’est écrite qu’après les assets. Les fichiers d’asset anciens qui ne sont plus référencés ne sont pas supprimés. Aucun chemin de suppression ou de remplacement récursif n’est utilisé par le provisionneur.
 
 Le miroir et l’import excluent toujours `data/`, fichiers cachés, liens symboliques, chemins non pris en charge et contenus hors de `assets/` et du manifeste. Le dossier privé `data/` est conservé; le provisionneur ne le crée que s’il manque après le premier import. Une version locale identique à la version distante rend l’import idempotent et évite les écritures. En cas d’interruption avant la mise à jour du manifeste, un nouveau passage retente l’envoi. Une mise à jour de la source sans augmentation de version ne sera pas propagée.
+
+## Archive d’installation
+
+`build_custom_app_zip.py <sortie.zip>` crée une archive Peergos reproductible depuis `apps/guuu-media-center/`. Le manifeste et `assets/**` sont à la racine du ZIP. Le script ne lit ni n’inclut `data/`, refuse les chemins cachés ou les liens symboliques et ignore les fichiers hors du paquet; il vérifie l’archive avant remplacement atomique de la sortie. Fournir ce ZIP à l’interface Peergos « Applications personnalisées » / « Nouvelle application », puis vérifier l’installation dans le Launcher. Synchroniser les sources dans `/.apps` ne remplace pas cette étape.
 
 ## Nettoyage ponctuel des dossiers non possédés
 
@@ -39,9 +43,9 @@ La source officielle `Peergos/Peergos` au commit `c35faa8adc177c5c82555aca5ccc03
 
 ## Usage et limites
 
-Le code source versionné reste séparé du staging `peergos-apps/` ignoré par Git. Il n’est donc pas nécessaire de conserver une archive ou une modification manuelle du staging pour reconstruire le paquet. Les métadonnées d’ingestion et le compagnon de diffusion éventuels restent des outils séparés; ils ne sont pas inclus dans le paquet Peergos.
+Le code source versionné reste séparé du staging `peergos-apps/` ignoré par Git. Le ZIP de distribution est régénérable depuis le code avec `build_custom_app_zip.py`; il n’est pas nécessaire de modifier manuellement le staging. Les métadonnées d’ingestion et le compagnon de diffusion éventuels restent des outils séparés; ils ne sont pas inclus dans le paquet Peergos.
 
-Ce changement de provisionneur n’autorise pas un déploiement en production. La recette d’import et de mise à jour doit utiliser une instance Peergos de test. L’installation active peut nécessiter un rafraîchissement explicite depuis le Launcher après l’import des nouvelles ressources.
+Le 16 décembre 2026, le coordinateur a synchronisé la source 0.2.0 dans `/.apps/guuumediacenter`; une vérification CLI en lecture seule a confirmé son manifeste et ses quatre assets. Le Launcher affiche encore « Aucune application installée pour l’instant » : l’installation via l’interface d’application personnalisée reste à faire. Le ZIP prêt à ajouter est `/home/gamo/drive/GUUU_Media_Center-0.2.0.zip`, généré à partir de `peergos-app.json` et `assets/`, sans `data/`. Le dossier privé `data/` n’a pas été inspecté. Aucune autre app ni aucun service n’a été touché; aucun grant ni média privé n’a été ouvert. La revue interactive après installation est documentée dans [la note Lot B](lot-b-directory-library.md).
 
 ## Références techniques
 

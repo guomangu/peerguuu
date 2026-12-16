@@ -22,9 +22,9 @@ Les extensions reconnues dans cette première tranche sont volontairement limit�
 
 ## Vérification et limites
 
-Les tests automatisés utilisent des réponses simulées et valident le manifeste, l’identité attendue, les fichiers de paquet, l’idempotence du staging, le trajet des grants, les URLs natives et le nettoyage du lecteur révoqué. La revue BrowserOS sur localhost a parcouru le listing et l’ouverture d’un WAV synthétique; elle a aussi vérifié Galerie/Liste, les noms accessibles mobile et la fermeture clavier du tiroir. Ces preuves ne valident pas une installation ou un accès au compte Peergos réel.
+Au terme de Lot A, les tests automatisés utilisaient des réponses simulées et validaient le manifeste, l’identité attendue, les fichiers de paquet, l’idempotence du staging, le trajet des grants, les URLs natives et le nettoyage du lecteur révoqué. La revue BrowserOS sur localhost a parcouru le listing et l’ouverture d’un WAV synthétique; elle a aussi vérifié Galerie/Liste, les noms accessibles mobile et la fermeture clavier du tiroir. Ces preuves historiques ne valident pas une installation ni l’accès au compte Peergos réel.
 
-Aucun compte de test, média privé ou instance Peergos isolée n’est disponible dans le checkout. L’installation sur `peerguuu.service`, l’approbation d’un vrai grant, le streaming/Range d’un média réel et la lecture sur une TV restent hors de Lot A et ne sont pas déclarés validés.
+L’utilisateur a depuis autorisé l’ajout du seul paquet GUUU via l’interface Peergos d’application personnalisée. Les fichiers source sont synchronisés sous `.apps/guuumediacenter`, mais le Launcher confirme qu’aucune application n’est encore installée. Cette préparation ne change pas la portée des preuves de Lot A : aucun grant, média privé, plage média réelle ni téléviseur n’a été testé dans ce lot.
 
 ## Sources primaires consultées le 2026-12-16
 
@@ -32,4 +32,4 @@ Aucun compte de test, média privé ou instance Peergos isolée n’est disponib
 - [Peergos — Streaming](https://book.peergos.org/features/streaming.html) — lecture directe des grands fichiers avec un élément vidéo HTML5 et faible usage mémoire.
 - [Peergos web-ui v1.46.0](https://github.com/Peergos/web-ui/releases/tag/v1.46.0), release publiée le 2026-12-15 — version installée par ce projet; confirme notamment le durcissement d’isolation des applications.
 
-La documentation Custom Apps décrit les endpoints sans numéro de version distinct; leur comportement exact doit encore être confirmé sur une instance de test v1.46.0 avant une validation de compte réel.
+La documentation Custom Apps décrit les endpoints sans numéro de version distinct; leur comportement exact et les lectures via grants doivent encore être confirmés sur une instance de test v1.46.0 avant toute validation de bibliothèque réelle.
