@@ -80,6 +80,7 @@
     infoReturnFocus: null,
     folderCache: new Map(),
     folderInflight: new Map(),
+    folderJobsByGrant: new Map(),
     locationCache: new Map(),
     rootViews: new Map(),
     expandedRows: new Set(),
@@ -196,15 +197,37 @@
       state.folderCache.set(key, listing);
       return listing;
     }
-    if (state.folderInflight.has(key)) return state.folderInflight.get(key);
+    if (state.folderInflight.has(key)) return state.folderInflight.get(key).promise;
     const generation = grantGeneration(grantId);
-    const request = peergos.listFolder(grantId, pathSegments.slice()).then((listing) => {
+    const job = {
+      key,
+      grantId,
+      pathSegments: pathSegments.slice(),
+      generation,
+      controller: new global.AbortController(),
+      promise: null,
+    };
+    if (!state.folderJobsByGrant.has(grantId)) state.folderJobsByGrant.set(grantId, new Set());
+    state.folderJobsByGrant.get(grantId).add(job);
+    const request = Promise.resolve().then(() => peergos.listFolder(grantId, pathSegments.slice(), job.controller.signal)).then((listing) => {
+      if (job.controller.signal.aborted || generation !== grantGeneration(grantId)) {
+        const error = new Error("Folder listing was invalidated.");
+        error.name = "AbortError";
+        error.code = "aborted";
+        throw error;
+      }
       cacheFolderListing(grantId, pathSegments, listing, generation);
       return listing;
     }).finally(() => {
-      if (state.folderInflight.get(key) === request) state.folderInflight.delete(key);
+      const jobs = state.folderJobsByGrant.get(grantId);
+      if (jobs) {
+        jobs.delete(job);
+        if (!jobs.size) state.folderJobsByGrant.delete(grantId);
+      }
+      if (state.folderInflight.get(key) === job) state.folderInflight.delete(key);
     });
-    state.folderInflight.set(key, request);
+    job.promise = request;
+    state.folderInflight.set(key, job);
     return request;
   }
 
@@ -274,7 +297,8 @@
       if (saved.pageScrollY !== undefined) global.scrollTo(0, saved.pageScrollY);
       restoreTrackAnchors(saved.viewAnchors ? saved.viewAnchors[state.view] : saved.anchors);
       if (saved.focus) {
-        const target = Array.from(ui.library.querySelectorAll("[data-focus-key]"))
+        const containers = [ui.library, ui.breadcrumbs, ui.entries];
+        const target = containers.flatMap((container) => Array.from(container.querySelectorAll("[data-focus-key]")))
           .find((element) => element.dataset.focusKey === saved.focus);
         if (target) {
           target.focus();
@@ -287,6 +311,11 @@
 
   function purgeGrantData(grantId) {
     advanceGrantGeneration(grantId);
+    const folderJobs = state.folderJobsByGrant.get(grantId);
+    if (folderJobs) {
+      folderJobs.forEach((job) => job.controller.abort());
+      state.folderJobsByGrant.delete(grantId);
+    }
     const previewJobs = state.previewJobsByGrant.get(grantId);
     if (previewJobs) {
       previewJobs.forEach((job) => job.controller.abort());
