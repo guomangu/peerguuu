@@ -862,8 +862,8 @@ class ThirdPartyAppRemovalTests(unittest.TestCase):
         self.assertEqual(
             parse_long_listing(output),
             [
-                RemoteEntry("media-app", True),
-                RemoteEntry("readme.txt", False),
+                RemoteEntry("media-app", True, "123456789", "2026-12-16 08:15"),
+                RemoteEntry("readme.txt", False, "123456789", "2026-12-16 08:16"),
             ],
         )
         with self.assertRaisesRegex(RemovalError, "Nom direct sous `.apps` mal formé"):
@@ -882,7 +882,10 @@ class ThirdPartyAppRemovalTests(unittest.TestCase):
         command.assert_called_once_with(child, "ls -l /peerguuu/.apps", timeout=120)
         self.assertEqual(
             entries,
-            [RemoteEntry(app_id, True) for app_id in EXPECTED_INSTALLED_THIRD_PARTY_IDS],
+            [
+                RemoteEntry(app_id, True, None, "2026-12-16 02:52")
+                for app_id in EXPECTED_INSTALLED_THIRD_PARTY_IDS
+            ],
         )
 
     def test_real_cli_terminal_envelope_still_rejects_an_unknown_listing_line(self) -> None:
