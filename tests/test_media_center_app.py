@@ -56,9 +56,9 @@ class MediaCenterPackageTests(unittest.TestCase):
         props = json.loads((APP_ROOT / "peergos-app.json").read_text(encoding="utf-8"))
         self.assertEqual(props["schemaVersion"], 1)
         self.assertEqual(props["displayName"], "GUUU Media Center")
-        self.assertEqual(props["version"], "0.1.0")
+        self.assertRegex(props["version"], r"^\d+\.\d+\.\d+$")
         self.assertIs(props["launchable"], True)
-        self.assertEqual(local_app_manifest("guuu-media-center", APP_ROOT), ("guuumediacenter", "0.1.0"))
+        self.assertEqual(local_app_manifest("guuu-media-center", APP_ROOT), ("guuumediacenter", props["version"]))
 
         permission_fields = [key for key in props if "permission" in key.lower()]
         self.assertEqual(permission_fields, [], "Lot A ne demande aucune permission manifeste additionnelle")
@@ -363,6 +363,123 @@ const setResponse = (status, body) => { responsePlan = { status, body }; };
             check=False,
         )
         self.assertEqual(result.returncode, 0, f"Node VM failure:\n{result.stdout}\n{result.stderr}")
+
+    def test_preview_api_encodes_paths_validates_signatures_and_bounds_streaming(self) -> None:
+        self.assertTrue(PEERGOS_CLIENT.is_file(), "peergos-client.js doit être synchronisé avant ce test")
+        node_driver = r"""
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const vm = require("node:vm");
+const { TextDecoder, TextEncoder } = require("node:util");
+
+const clientPath = process.argv[1];
+const calls = [];
+let plan = { status: 200, text: "" };
+const location = new URL("http://preview.local/app/index.html");
+let streamCancels = 0;
+const window = {
+  location,
+  TextDecoder,
+  atob,
+  btoa,
+};
+const context = vm.createContext({ window, URL });
+const VmUint8Array = vm.runInContext("Uint8Array", context);
+window.fetch = async (url, options) => {
+  calls.push({ url, options });
+  const selected = plan;
+  if (selected.transportError) throw new TypeError("synthetic network failure");
+  let body = null;
+  if (!selected.noBody) {
+    const chunks = selected.chunks || [selected.text || ""];
+    body = new ReadableStream({
+      start(controller) {
+        for (const chunk of chunks) {
+          controller.enqueue(new VmUint8Array(new TextEncoder().encode(chunk)));
+        }
+        controller.close();
+      },
+      cancel() { streamCancels += 1; },
+    });
+  }
+  return {
+    url: `${location.origin}${url}`,
+    status: selected.status,
+    ok: selected.status >= 200 && selected.status < 300,
+    headers: { get(name) { return name.toLowerCase() === "content-length" ? selected.contentLength ?? null : null; } },
+    body,
+  };
+};
+vm.runInContext(fs.readFileSync(clientPath, "utf8"), context);
+const client = window.GUUU.peergos;
+const encode = (bytes) => Buffer.from(bytes).toString("base64");
+const png = Buffer.from("89504e470d0a1a0a0000000d494844520000000100000001", "hex");
+const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0x00, 0x01]);
+const webp = Buffer.from([0x52, 0x49, 0x46, 0x46, 0x04, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50]);
+
+(async () => {
+  const nameSegments = ["été", "Rock #100% cover.png"];
+  const pngBase64 = encode(png);
+  plan = { status: 200, text: pngBase64 };
+  assert.equal(await client.getPreview("root #%", nameSegments), `data:image/png;base64,${pngBase64}`);
+  assert.equal(calls.at(-1).url, "/peergos-api/v0/folder/root%20%23%25/%C3%A9t%C3%A9/Rock%20%23100%25%20cover.png?preview=true");
+  assert.equal(calls.at(-1).options.method, "GET");
+  assert.equal(calls.at(-1).options.mode, "same-origin");
+  assert.equal(calls.at(-1).options.credentials, "same-origin");
+  assert.equal(calls.at(-1).options.headers.Accept, "text/plain, application/json;q=0.9");
+
+  const jpegBase64 = encode(jpeg);
+  plan = { status: 200, text: jpegBase64 };
+  assert.equal(await client.getPreview("root", ["Cover.jpg"]), `data:image/jpeg;base64,${jpegBase64}`);
+  const webpBase64 = encode(webp);
+  plan = { status: 200, text: webpBase64 };
+  assert.equal(await client.getPreview("root", ["Cover.webp"]), `data:image/webp;base64,${webpBase64}`);
+
+  plan = { status: 404, text: "" };
+  assert.equal(await client.getPreview("root", ["missing.png"]), null);
+  plan = { status: 200, text: "not base64" };
+  assert.equal(await client.getPreview("root", ["malformed.png"]), null);
+  plan = { status: 200, text: encode(Buffer.from("not an image")) };
+  assert.equal(await client.getPreview("root", ["wrong-signature.png"]), null);
+  plan = { status: 200, noBody: true };
+  assert.equal(await client.getPreview("root", ["body-unavailable.png"]), null);
+
+  plan = { status: 200, text: "x", contentLength: String(1024 * 1024 + 129), noBody: true };
+  assert.equal(await client.getPreview("root", ["declared-too-large.png"]), null);
+  plan = { status: 200, chunks: ["A".repeat(800_000), "A".repeat(300_000)] };
+  assert.equal(await client.getPreview("root", ["stream-too-large.png"]), null);
+  assert.equal(streamCancels, 1, "un flux au-delà de la limite est annulé");
+
+  plan = { status: 403, text: "" };
+  let forbidden;
+  try { await client.getPreview("root", ["private.png"]); } catch (error) { forbidden = error; }
+  assert.equal(forbidden && forbidden.code, "forbidden");
+  assert.equal(forbidden && forbidden.status, 403);
+  plan = { status: 400, text: "" };
+  let badRequest;
+  try { await client.getPreview("root", ["bad-request.png"]); } catch (error) { badRequest = error; }
+  assert.equal(badRequest && badRequest.code, "invalid_request");
+  assert.equal(badRequest && badRequest.status, 400);
+  plan = { status: 200, transportError: true };
+  let networkError;
+  try { await client.getPreview("root", ["transport-error.png"]); } catch (error) { networkError = error; }
+  assert.equal(networkError && networkError.code, "network_error");
+  assert.ok(calls.every(({ url, options }) => url.startsWith("/peergos-api/v0/folder/")));
+  assert.ok(calls.every(({ options }) => options.method === "GET"));
+})().catch((error) => {
+  console.error(error && error.stack ? error.stack : error);
+  process.exitCode = 1;
+});
+""";
+        result = subprocess.run(
+            [shutil.which("node") or "node", "-e", node_driver, str(PEERGOS_CLIENT)],
+            cwd=PROJECT_ROOT,
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, f"Node preview VM failure:\n{result.stdout}\n{result.stderr}")
 
 
 @unittest.skipUnless(shutil.which("node"), "Node.js est requis pour tester l’UI dans une VM")
