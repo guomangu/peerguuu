@@ -73,7 +73,7 @@ def parse_long_listing(output: str, *, validate_names: bool = True) -> list[Remo
         name = raw_name[:-1] if has_directory_suffix else raw_name
         if not name or name in {".", ".."} or any(ord(char) < 32 or ord(char) == 127 for char in name):
             raise RemovalError("Nom d'entrée distant mal formé; arrêt sans suppression.")
-        if validate_names and not SAFE_APP_ID.fullmatch(name):
+        if validate_names and is_directory and not SAFE_APP_ID.fullmatch(name):
             raise RemovalError("Nom direct sous `.apps` mal formé; arrêt sans suppression.")
         entries.append(RemoteEntry(name=name, is_directory=is_directory))
     return entries
@@ -100,12 +100,14 @@ def inventory_removable_app_dirs(client: RemovalClient, username: str) -> list[s
     owned = _owned_app_ids()
     removable: list[str] = []
     for entry in entries:
+        if not entry.is_directory:
+            continue
         if not SAFE_APP_ID.fullmatch(entry.name) or entry.name in {".", ".."}:
             raise RemovalError("Nom direct sous `.apps` mal formé; arrêt sans suppression.")
         if entry.name in seen:
             raise RemovalError("Entrées `.apps` ambiguës; arrêt sans suppression.")
         seen.add(entry.name)
-        if not entry.is_directory or entry.name in owned:
+        if entry.name in owned:
             continue
         contents = client.list_directory(f"{root}/{entry.name}")
         if contents is None:
