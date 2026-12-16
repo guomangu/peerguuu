@@ -176,7 +176,7 @@ def apply_third_party_app_removal(
     current_client = client
     removed: list[str] = []
     try:
-        for app_id in selected:
+        for index, app_id in enumerate(selected):
             path = f"{root}/{app_id}"
             current_client.remove_directory_recursively(path)
             close = getattr(current_client, "close", None)
@@ -187,9 +187,12 @@ def apply_third_party_app_removal(
             except Exception as exc:
                 raise RemovalError("Impossible de rouvrir la session Peergos pour vérifier le nettoyage.") from exc
 
-            current_entries = current_client.list_directory(root)
-            if current_entries is None or any(entry.name == app_id for entry in current_entries):
-                raise RemovalError(f"La suppression de {app_id} n'a pas été confirmée par un `ls` sur une session fraîche.")
+            expected_remaining = selected[index + 1 :]
+            remaining = inventory_removable_app_dirs(current_client, username)
+            if remaining != expected_remaining:
+                raise RemovalError(
+                    f"L’inventaire après suppression de {app_id} ne correspond plus au lot prévisualisé; arrêt avant la suppression suivante."
+                )
             removed.append(app_id)
             print(f"Supprimé et vérifié: {app_id}", flush=True)
         return removed
